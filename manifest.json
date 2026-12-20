@@ -1,12 +1,12 @@
 {
-  "name": "Pennywise — Loan & Interest Tracker",
-  "short_name": "Pennywise",
-  "description": "Track money lent to friends on monthly simple interest, due dates, overdue alerts, and repayments offline.",
+  "name": "PennyWise — Loan & Interest Tracker",
+  "short_name": "PennyWise",
+  "description": "Professional personal loan, monthly simple interest, repayment, analytics, and backup manager.",
   "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",
-  "orientation": "portrait-primary",
-  "background_color": "#f5f6f3",
+  "orientation": "any",
+  "background_color": "#f4f6f4",
   "theme_color": "#0f6b4d",
   "categories": ["finance", "productivity", "utilities"],
   "icons": [
@@ -27,6 +27,26 @@
       "sizes": "any",
       "type": "image/svg+xml",
       "purpose": "any"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Add New Loan",
+      "short_name": "New Loan",
+      "url": "./index.html#new-loan",
+      "icons": [{ "src": "icon-192.png", "sizes": "192x192" }]
+    },
+    {
+      "name": "Payment History",
+      "short_name": "History",
+      "url": "./index.html#history",
+      "icons": [{ "src": "icon-192.png", "sizes": "192x192" }]
+    },
+    {
+      "name": "Analytics",
+      "short_name": "Analytics",
+      "url": "./index.html#analytics",
+      "icons": [{ "src": "icon-192.png", "sizes": "192x192" }]
     }
   ]
 }

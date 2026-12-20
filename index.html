@@ -4,269 +4,863 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="theme-color" content="#0f6b4d" />
-  <meta name="description" content="Track money lent to friends on monthly simple interest, due dates, overdue alerts, and repayments offline." />
+  <meta name="description" content="PennyWise — Professional loan, monthly simple interest, repayment, analytics, and backup manager." />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
-  <meta name="apple-mobile-web-app-title" content="Pennywise" />
-  <title>Pennywise — Friendly Loan &amp; Interest Tracker</title>
+  <meta name="apple-mobile-web-app-title" content="PennyWise" />
+  <title>PennyWise — Loan &amp; Interest Manager</title>
   <link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png" />
   <link rel="icon" type="image/svg+xml" href="icon.svg" />
   <link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png" />
   <link rel="manifest" href="manifest.json" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
-  <div class="app-shell">
-    <!-- Top Header -->
-    <header class="topbar">
-      <div class="topbar-inner">
-        <div class="brand">
-          <div class="brand-mark" aria-hidden="true">₹</div>
-          <div class="brand-text">
-            <h1>Pennywise</h1>
-            <p class="brand-subtitle" id="todayLabel">Monthly interest ledger</p>
-          </div>
-        </div>
-        <div class="topbar-actions">
-          <button type="button" class="btn btn-icon btn-ghost" id="dataMenuBtn" aria-label="Backup and data options" title="Data &amp; Backup">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <ellipse cx="12" cy="5" rx="9" ry="3"></ellipse>
-              <path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"></path>
-              <path d="M3 12c0 1.66 4 3 9 3s9-1.34 9-3"></path>
-            </svg>
-          </button>
-          <button type="button" class="btn btn-primary" id="newLoanBtn">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <line x1="12" y1="5" x2="12" y2="19"></line>
-              <line x1="5" y1="12" x2="19" y2="12"></line>
-            </svg>
-            <span class="btn-label-desktop">Add Loan</span>
-            <span class="btn-label-mobile">New</span>
-          </button>
+  <!-- PIN LOCK SCREEN OVERLAY -->
+  <div class="lock-overlay hidden" id="lockOverlay" role="dialog" aria-modal="true" aria-labelledby="lockTitle">
+    <div class="lock-card">
+      <div class="brand-mark brand-mark-lg" aria-hidden="true">₹</div>
+      <h2 id="lockTitle">PennyWise Locked</h2>
+      <p class="lock-subtitle" id="lockSubtitle">Enter your PIN to access your ledger</p>
+      <div class="pin-dots" id="pinDots" aria-live="polite"></div>
+      <p class="lock-error" id="lockError"></p>
+      <div class="pin-keypad" id="pinKeypad" role="group" aria-label="PIN keypad">
+        <button type="button" class="pin-key" data-pin-key="1">1</button>
+        <button type="button" class="pin-key" data-pin-key="2">2</button>
+        <button type="button" class="pin-key" data-pin-key="3">3</button>
+        <button type="button" class="pin-key" data-pin-key="4">4</button>
+        <button type="button" class="pin-key" data-pin-key="5">5</button>
+        <button type="button" class="pin-key" data-pin-key="6">6</button>
+        <button type="button" class="pin-key" data-pin-key="7">7</button>
+        <button type="button" class="pin-key" data-pin-key="8">8</button>
+        <button type="button" class="pin-key" data-pin-key="9">9</button>
+        <button type="button" class="pin-key pin-key-util" data-pin-key="clear" aria-label="Clear PIN">C</button>
+        <button type="button" class="pin-key" data-pin-key="0">0</button>
+        <button type="button" class="pin-key pin-key-util" data-pin-key="back" aria-label="Backspace">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 4H8l-7 8 7 8h13a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2z"></path><line x1="18" y1="9" x2="12" y2="15"></line><line x1="12" y1="9" x2="18" y2="15"></line></svg>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- APP SHELL -->
+  <div class="app-layout" id="appLayout">
+    <!-- Desktop Sidebar -->
+    <aside class="sidebar" aria-label="Main navigation">
+      <div class="sidebar-brand">
+        <div class="brand-mark" aria-hidden="true">₹</div>
+        <div class="brand-text">
+          <span class="brand-name">PennyWise</span>
+          <span class="brand-tag">Personal Lending</span>
         </div>
       </div>
-    </header>
 
-    <main class="main-content">
-      <!-- Dashboard Summary KPIs -->
-      <section class="summary-section" aria-label="Portfolio summary">
-        <div class="kpi-grid">
-          <article class="kpi-card kpi-primary">
-            <div class="kpi-top">
-              <span class="kpi-label">Total Principal Lent</span>
-              <span class="kpi-icon kpi-icon-emerald" aria-hidden="true">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M21 12V7H5a2 2 0 0 1 0-4h14v4"></path>
-                  <path d="M3 5v14a2 2 0 0 0 2 2h16v-5"></path>
-                  <path d="M18 12a2 2 0 0 0 0 4h4v-4Z"></path>
-                </svg>
-              </span>
-            </div>
-            <div class="kpi-value tabular" id="totalPrincipalValue">₹0</div>
-            <div class="kpi-meta" id="totalPrincipalMeta">No active loans yet</div>
-          </article>
-
-          <article class="kpi-card kpi-pending" id="pendingInterestCard">
-            <div class="kpi-top">
-              <span class="kpi-label">Total Pending Interest</span>
-              <span class="kpi-icon kpi-icon-amber" aria-hidden="true">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <circle cx="12" cy="12" r="10"></circle>
-                  <polyline points="12 6 12 12 16 14"></polyline>
-                </svg>
-              </span>
-            </div>
-            <div class="kpi-value tabular" id="totalPendingValue">₹0</div>
-            <div class="kpi-meta" id="totalPendingMeta">All caught up</div>
-          </article>
-
-          <article class="kpi-card kpi-compact">
-            <div class="kpi-top">
-              <span class="kpi-label">Monthly Interest</span>
-            </div>
-            <div class="kpi-value kpi-value-sm tabular" id="monthlyInterestValue">₹0</div>
-            <div class="kpi-meta" id="monthlyInterestMeta">Expected per month</div>
-          </article>
-
-          <article class="kpi-card kpi-compact">
-            <div class="kpi-top">
-              <span class="kpi-label">Interest Collected</span>
-            </div>
-            <div class="kpi-value kpi-value-sm tabular" id="collectedInterestValue">₹0</div>
-            <div class="kpi-meta" id="collectedInterestMeta">All-time earnings</div>
-          </article>
-        </div>
-
-        <!-- Alert Banner (shown only when overdue or due soon exist) -->
-        <div class="alert-strip hidden" id="alertStrip" role="status" aria-live="polite">
-          <div class="alert-strip-content">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
-              <line x1="12" y1="9" x2="12" y2="13"></line>
-              <line x1="12" y1="17" x2="12.01" y2="17"></line>
-            </svg>
-            <span id="alertStripText"></span>
-          </div>
-          <button type="button" class="alert-strip-btn" id="alertStripBtn">View</button>
-        </div>
-      </section>
-
-      <!-- Main Section Tabs -->
-      <div class="view-tabs" role="tablist" aria-label="Workspace views">
-        <button type="button" role="tab" aria-selected="true" aria-controls="loansView" id="tabLoans" class="view-tab active" data-view="loans">
+      <nav class="sidebar-nav">
+        <button type="button" class="nav-item active" data-nav="dashboard">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"></rect><rect x="14" y="3" width="7" height="7" rx="1.5"></rect><rect x="14" y="14" width="7" height="7" rx="1.5"></rect><rect x="3" y="14" width="7" height="7" rx="1.5"></rect></svg>
+          <span>Dashboard</span>
+        </button>
+        <button type="button" class="nav-item" data-nav="loans">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle><path d="M22 21v-2a4 4 0 0 0-3-3.87"></path><path d="M16 3.13a4 4 0 0 1 0 7.75"></path></svg>
           <span>Loans</span>
-          <span class="tab-count" id="tabLoansCount">0</span>
+          <span class="nav-badge" id="sideLoansBadge">0</span>
         </button>
-        <button type="button" role="tab" aria-selected="false" aria-controls="historyView" id="tabHistory" class="view-tab" data-view="history">
-          <span>Payment History</span>
-          <span class="tab-count" id="tabHistoryCount">0</span>
+        <button type="button" class="nav-item" data-nav="history">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"></path><path d="M3 3v5h5"></path><path d="M12 7v5l4 2"></path></svg>
+          <span>Payments</span>
+        </button>
+        <button type="button" class="nav-item" data-nav="analytics">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="20" x2="18" y2="10"></line><line x1="12" y1="20" x2="12" y2="4"></line><line x1="6" y1="20" x2="6" y2="14"></line></svg>
+          <span>Analytics</span>
+        </button>
+        <button type="button" class="nav-item" data-nav="reports">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line></svg>
+          <span>Reports</span>
+        </button>
+        <button type="button" class="nav-item" data-nav="settings">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>
+          <span>Settings</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="sidebar-health" id="sidebarHealthCard">
+          <div class="sidebar-health-top">
+            <span>Collection Rate</span>
+            <strong class="tabular" id="sideCollectionRate">100%</strong>
+          </div>
+          <div class="progress-track">
+            <div class="progress-fill" id="sideCollectionBar" style="width:100%"></div>
+          </div>
+          <p class="sidebar-health-sub" id="sideHealthSub">Local · Private · Offline-ready</p>
+        </div>
+        <button type="button" class="btn btn-secondary btn-sm btn-block hidden" id="sideLockBtn">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg>
+          Lock App
         </button>
       </div>
+    </aside>
 
-      <!-- LOANS VIEW -->
-      <section id="loansView" class="view-panel" role="tabpanel" aria-labelledby="tabLoans">
-        <!-- Toolbar: Filter Chips + Search + Sort -->
-        <div class="toolbar" id="loansToolbar">
-          <div class="filter-pills" role="group" aria-label="Filter loans by status">
-            <button type="button" class="pill active" data-filter="active">
-              Active <span class="pill-count" id="countActive">0</span>
-            </button>
-            <button type="button" class="pill pill-danger" data-filter="overdue">
-              Overdue <span class="pill-count" id="countOverdue">0</span>
-            </button>
-            <button type="button" class="pill pill-warning" data-filter="due-soon">
-              Due Soon <span class="pill-count" id="countDueSoon">0</span>
-            </button>
-            <button type="button" class="pill" data-filter="settled">
-              Settled <span class="pill-count" id="countSettled">0</span>
-            </button>
-          </div>
-          <div class="toolbar-controls">
-            <div class="search-wrap">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <circle cx="11" cy="11" r="8"></circle>
-                <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
-              </svg>
-              <input type="search" id="loanSearchInput" placeholder="Search friend..." aria-label="Search loans by friend name" />
+    <!-- Main Column -->
+    <div class="main-col">
+      <!-- Sticky Topbar -->
+      <header class="topbar">
+        <div class="topbar-inner">
+          <div class="topbar-left">
+            <div class="mobile-brand" aria-hidden="true">
+              <div class="brand-mark brand-mark-sm">₹</div>
             </div>
-            <select id="loanSortSelect" aria-label="Sort loans">
-              <option value="urgency">Sort: Due date</option>
-              <option value="pending">Sort: Pending interest</option>
-              <option value="principal">Sort: Principal</option>
-              <option value="name">Sort: Friend name</option>
-            </select>
+            <div>
+              <h1 class="page-title" id="pageTitle">Dashboard</h1>
+              <p class="page-subtitle" id="todayLabel">Monthly interest ledger</p>
+            </div>
+          </div>
+
+          <div class="topbar-actions">
+            <button type="button" class="btn btn-icon btn-ghost hidden" id="headerLockBtn" aria-label="Lock app" title="Lock App">
+              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg>
+            </button>
+            <button type="button" class="btn btn-icon btn-ghost notif-btn" id="notifBtn" aria-label="Notifications" title="Notifications">
+              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path><path d="M13.73 21a2 2 0 0 1-3.46 0"></path></svg>
+              <span class="notif-dot hidden" id="notifBadge">0</span>
+            </button>
+            <button type="button" class="btn btn-primary" id="newLoanBtn" title="Add new loan (N)">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+              <span class="btn-label-desktop">New Loan</span>
+              <span class="btn-label-mobile">Add</span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <!-- Scrollable View Container -->
+      <main class="content-area">
+        <!-- Backup Warning Banner (subtle, dismissible) -->
+        <div class="backup-banner hidden" id="backupBanner" role="status">
+          <span id="backupBannerText">Tip: Export a JSON backup to keep your ledger safe.</span>
+          <div class="backup-banner-actions">
+            <button type="button" class="link-btn" id="backupBannerExportBtn">Export now</button>
+            <button type="button" class="banner-close" id="backupBannerCloseBtn" aria-label="Dismiss">&times;</button>
           </div>
         </div>
 
-        <!-- Loan Cards Grid -->
-        <div class="loans-grid" id="loansGrid"></div>
+        <!-- VIEW 1: DASHBOARD -->
+        <section class="view-panel" id="view-dashboard" aria-label="Dashboard overview">
+          <!-- KPI Grid -->
+          <div class="kpi-grid">
+            <article class="kpi-card kpi-featured">
+              <div class="kpi-top">
+                <span class="kpi-label">Active Principal</span>
+                <span class="kpi-icon kpi-icon-emerald" aria-hidden="true">
+                  <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12V7H5a2 2 0 0 1 0-4h14v4"></path><path d="M3 5v14a2 2 0 0 0 2 2h16v-5"></path><path d="M18 12a2 2 0 0 0 0 4h4v-4Z"></path></svg>
+                </span>
+              </div>
+              <div class="kpi-value tabular" id="kpiActivePrincipal">₹0</div>
+              <div class="kpi-meta" id="kpiActivePrincipalMeta">No active loans yet</div>
+            </article>
 
-        <!-- Empty State (no loans at all) -->
-        <div class="empty-state hidden" id="emptyStateAll">
-          <div class="empty-icon" aria-hidden="true">
-            <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"></path>
-            </svg>
+            <article class="kpi-card" id="kpiPendingCard">
+              <div class="kpi-top">
+                <span class="kpi-label">Pending Interest</span>
+                <span class="kpi-icon kpi-icon-amber" aria-hidden="true">
+                  <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>
+                </span>
+              </div>
+              <div class="kpi-value tabular" id="kpiPendingInterest">₹0</div>
+              <div class="kpi-meta" id="kpiPendingInterestMeta">All caught up</div>
+            </article>
+
+            <article class="kpi-card">
+              <div class="kpi-top">
+                <span class="kpi-label">Monthly Yield</span>
+                <span class="kpi-icon kpi-icon-slate" aria-hidden="true">
+                  <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 6 13.5 15.5 8.5 10.5 1 18"></polyline><polyline points="17 6 23 6 23 12"></polyline></svg>
+                </span>
+              </div>
+              <div class="kpi-value tabular" id="kpiMonthlyYield">₹0</div>
+              <div class="kpi-meta" id="kpiMonthlyYieldMeta">0% avg monthly rate</div>
+            </article>
+
+            <article class="kpi-card">
+              <div class="kpi-top">
+                <span class="kpi-label">Interest Collected</span>
+                <span class="kpi-icon kpi-icon-emerald" aria-hidden="true">
+                  <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"></path></svg>
+                </span>
+              </div>
+              <div class="kpi-value tabular" id="kpiInterestCollected">₹0</div>
+              <div class="kpi-meta" id="kpiInterestCollectedMeta">This month: ₹0</div>
+            </article>
           </div>
-          <h2>No loans tracked yet</h2>
-          <p>Add a friend's loan to automatically calculate monthly simple interest, due dates, overdue alerts, and repayment history.</p>
-          <div class="empty-actions">
-            <button type="button" class="btn btn-primary" id="emptyAddBtn">Add Your First Loan</button>
-            <button type="button" class="btn btn-secondary" id="emptySampleBtn">Load Sample Data</button>
+
+          <!-- Dashboard Action Alert Strip -->
+          <div class="alert-strip hidden" id="dashAlertStrip" role="status">
+            <div class="alert-strip-content">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path><line x1="12" y1="9" x2="12" y2="13"></line><line x1="12" y1="17" x2="12.01" y2="17"></line></svg>
+              <span id="dashAlertText"></span>
+            </div>
+            <button type="button" class="alert-strip-btn" id="dashAlertBtn">Review</button>
           </div>
+
+          <!-- Empty State (no loans yet) -->
+          <div class="empty-state hidden" id="dashEmptyState">
+            <div class="empty-icon" aria-hidden="true">
+              <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"></path></svg>
+            </div>
+            <h2>Welcome to PennyWise</h2>
+            <p>Track money lent to friends with automated monthly simple interest, due-date alerts, WhatsApp reminders, analytics, and offline backup safety.</p>
+            <div class="empty-actions">
+              <button type="button" class="btn btn-primary" data-trigger="new-loan">Add Your First Loan</button>
+              <button type="button" class="btn btn-secondary" data-trigger="load-sample">Load Sample Data</button>
+              <button type="button" class="btn btn-ghost" data-trigger="import-backup">Import Backup</button>
+            </div>
+          </div>
+
+          <!-- Dashboard Content Grid (visible when loans exist) -->
+          <div id="dashMainGrid" class="dash-grid">
+            <article class="panel dash-col-wide">
+              <div class="panel-header">
+                <div>
+                  <h2 class="panel-title">Interest Collected vs Expected</h2>
+                  <p class="panel-sub">Last 6 months across your portfolio</p>
+                </div>
+                <button type="button" class="btn btn-ghost btn-sm" data-nav="analytics">Full Analytics →</button>
+              </div>
+              <div class="panel-body" id="dashBarChart"></div>
+            </article>
+
+            <article class="panel">
+              <div class="panel-header">
+                <div>
+                  <h2 class="panel-title">Portfolio Health</h2>
+                  <p class="panel-sub">Live loan status snapshot</p>
+                </div>
+              </div>
+              <div class="panel-body health-grid" id="dashHealthPanel"></div>
+            </article>
+
+            <article class="panel">
+              <div class="panel-header">
+                <div>
+                  <h2 class="panel-title">Action Queue</h2>
+                  <p class="panel-sub">Overdue &amp; upcoming due dates</p>
+                </div>
+                <button type="button" class="btn btn-ghost btn-sm" data-nav="loans">All Loans →</button>
+              </div>
+              <div class="panel-body list-flush" id="dashActionQueue"></div>
+            </article>
+
+            <article class="panel">
+              <div class="panel-header">
+                <div>
+                  <h2 class="panel-title">Recent Activity</h2>
+                  <p class="panel-sub">Latest recorded repayments</p>
+                </div>
+                <button type="button" class="btn btn-ghost btn-sm" data-nav="history">Full Log →</button>
+              </div>
+              <div class="panel-body list-flush" id="dashRecentActivity"></div>
+            </article>
+          </div>
+        </section>
+
+        <!-- VIEW 2: LOANS -->
+        <section class="view-panel hidden" id="view-loans" aria-label="Loans management">
+          <div class="toolbar" id="loansToolbar">
+            <div class="filter-pills" role="group" aria-label="Filter loans by status">
+              <button type="button" class="pill active" data-loan-filter="active">Active <span class="pill-count" id="pillCountActive">0</span></button>
+              <button type="button" class="pill pill-danger" data-loan-filter="overdue">Overdue <span class="pill-count" id="pillCountOverdue">0</span></button>
+              <button type="button" class="pill pill-warning" data-loan-filter="due-soon">Due Soon <span class="pill-count" id="pillCountDueSoon">0</span></button>
+              <button type="button" class="pill" data-loan-filter="settled">Settled <span class="pill-count" id="pillCountSettled">0</span></button>
+              <button type="button" class="pill" data-loan-filter="all">All <span class="pill-count" id="pillCountAll">0</span></button>
+            </div>
+            <div class="toolbar-controls">
+              <div class="search-wrap">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+                <input type="search" id="loanSearchInput" placeholder="Search name, phone, note..." aria-label="Search loans" />
+              </div>
+              <select id="loanCategoryFilter" aria-label="Filter by category">
+                <option value="all">All categories</option>
+              </select>
+              <select id="loanSortSelect" aria-label="Sort loans">
+                <option value="urgency">Due date</option>
+                <option value="pending">Pending int.</option>
+                <option value="principal">Principal</option>
+                <option value="yield">Monthly int.</option>
+                <option value="start">Newest first</option>
+                <option value="name">Name (A–Z)</option>
+              </select>
+              <div class="view-toggle" role="group" aria-label="Layout toggle">
+                <button type="button" class="vt-btn active" id="layoutCardsBtn" data-layout="cards" title="Card view" aria-label="Card view">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"></rect><rect x="14" y="3" width="7" height="7" rx="1"></rect><rect x="14" y="14" width="7" height="7" rx="1"></rect><rect x="3" y="14" width="7" height="7" rx="1"></rect></svg>
+                </button>
+                <button type="button" class="vt-btn" id="layoutTableBtn" data-layout="table" title="Table view" aria-label="Table view">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="8" y1="6" x2="21" y2="6"></line><line x1="8" y1="12" x2="21" y2="12"></line><line x1="8" y1="18" x2="21" y2="18"></line><line x1="3" y1="6" x2="3.01" y2="6"></line><line x1="3" y1="12" x2="3.01" y2="12"></line><line x1="3" y1="18" x2="3.01" y2="18"></line></svg>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div class="loans-grid" id="loansGrid"></div>
+
+          <div class="panel table-panel hidden" id="loansTableWrap">
+            <div class="table-scroll">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Friend</th>
+                    <th>Status</th>
+                    <th>Category</th>
+                    <th class="text-right">Principal</th>
+                    <th class="text-right">Rate</th>
+                    <th class="text-right">Monthly Int.</th>
+                    <th class="text-right">Pending</th>
+                    <th>Next Due</th>
+                    <th class="text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="loansTableBody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="empty-state hidden" id="loansEmptyAll">
+            <div class="empty-icon"><svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle><line x1="19" y1="8" x2="19" y2="14"></line><line x1="22" y1="11" x2="16" y2="11"></line></svg></div>
+            <h2>No loans added yet</h2>
+            <p>Start by adding a friend's loan to calculate monthly interest, track repayments, and get due reminders.</p>
+            <div class="empty-actions">
+              <button type="button" class="btn btn-primary" data-trigger="new-loan">Add Your First Loan</button>
+              <button type="button" class="btn btn-secondary" data-trigger="load-sample">Load Sample Data</button>
+            </div>
+          </div>
+
+          <div class="empty-state empty-state-compact hidden" id="loansEmptyFiltered">
+            <h3>No matching loans</h3>
+            <p id="loansEmptyFilteredText">Try clearing your filters or search query.</p>
+            <button type="button" class="btn btn-secondary btn-sm" id="resetLoanFiltersBtn">Reset Filters</button>
+          </div>
+        </section>
+
+        <!-- VIEW 3: PAYMENTS / HISTORY -->
+        <section class="view-panel hidden" id="view-history" aria-label="Payment history">
+          <div class="summary-strip">
+            <div class="mini-kpi">
+              <span>Interest Received</span>
+              <strong class="tabular text-emerald" id="histInterestSum">₹0</strong>
+            </div>
+            <div class="mini-kpi">
+              <span>Principal Repaid</span>
+              <strong class="tabular" id="histPrincipalSum">₹0</strong>
+            </div>
+            <div class="mini-kpi">
+              <span>Total Received</span>
+              <strong class="tabular" id="histTotalSum">₹0</strong>
+            </div>
+            <div class="mini-kpi">
+              <span>Entries Shown</span>
+              <strong class="tabular" id="histCountSum">0</strong>
+            </div>
+          </div>
+
+          <div class="toolbar">
+            <div class="filter-pills" role="group" aria-label="Filter payments by type">
+              <button type="button" class="pill active" data-hist-type="all">All</button>
+              <button type="button" class="pill" data-hist-type="interest">Interest</button>
+              <button type="button" class="pill" data-hist-type="principal">Principal</button>
+            </div>
+            <div class="toolbar-controls">
+              <div class="search-wrap">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+                <input type="search" id="histSearchInput" placeholder="Search friend, ref, note..." aria-label="Search payments" />
+              </div>
+              <select id="histFriendFilter" aria-label="Filter by friend"><option value="all">All friends</option></select>
+              <select id="histMethodFilter" aria-label="Filter by method"><option value="all">All methods</option></select>
+              <select id="histRangeFilter" aria-label="Filter by period">
+                <option value="all">All time</option>
+                <option value="this-month">This month</option>
+                <option value="90d">Last 90 days</option>
+                <option value="this-year">This year</option>
+              </select>
+              <button type="button" class="btn btn-secondary btn-sm" id="histExportCsvBtn">Export CSV</button>
+            </div>
+          </div>
+
+          <div class="panel table-panel" id="histTablePanel">
+            <div class="table-responsive">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Date</th>
+                    <th>Friend</th>
+                    <th>Type</th>
+                    <th>Method</th>
+                    <th>Reference / Note</th>
+                    <th class="text-right">Amount</th>
+                    <th class="text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="histTableBody"></tbody>
+              </table>
+            </div>
+            <div class="mobile-ledger-list" id="histMobileList"></div>
+          </div>
+
+          <div class="empty-state empty-state-compact hidden" id="histEmptyState">
+            <h3>No payments found</h3>
+            <p>Record an interest payment or principal repayment from any loan card to see it logged here.</p>
+          </div>
+        </section>
+
+        <!-- VIEW 4: ANALYTICS -->
+        <section class="view-panel hidden" id="view-analytics" aria-label="Portfolio analytics">
+          <div class="analytics-toolbar">
+            <div>
+              <h2 class="section-heading">Financial Performance</h2>
+              <p class="section-sub">Calculated live from your actual loans and repayments</p>
+            </div>
+            <div class="segmented-sm" role="group" aria-label="Chart range">
+              <button type="button" class="seg-sm-btn active" data-analytics-months="6">6M</button>
+              <button type="button" class="seg-sm-btn" data-analytics-months="12">12M</button>
+            </div>
+          </div>
+
+          <div class="kpi-grid kpi-grid-analytics">
+            <article class="kpi-card">
+              <span class="kpi-label">Weighted Avg Rate</span>
+              <div class="kpi-value kpi-value-sm tabular" id="anWeightedRate">0%</div>
+              <span class="kpi-meta">per month on active principal</span>
+            </article>
+            <article class="kpi-card">
+              <span class="kpi-label">Annualized Yield</span>
+              <div class="kpi-value kpi-value-sm tabular text-emerald" id="anAnnualYield">₹0</div>
+              <span class="kpi-meta">projected 12-month interest</span>
+            </article>
+            <article class="kpi-card">
+              <span class="kpi-label">Interest Collection</span>
+              <div class="kpi-value kpi-value-sm tabular" id="anCollectionRate">100%</div>
+              <span class="kpi-meta" id="anCollectionMeta">of accrued interest collected</span>
+            </article>
+            <article class="kpi-card">
+              <span class="kpi-label">Principal Recovery</span>
+              <div class="kpi-value kpi-value-sm tabular" id="anRecoveryRate">0%</div>
+              <span class="kpi-meta" id="anRecoveryMeta">₹0 repaid of ₹0 lent</span>
+            </article>
+          </div>
+
+          <div class="analytics-grid">
+            <article class="panel analytics-wide">
+              <div class="panel-header">
+                <div>
+                  <h3 class="panel-title">Monthly Interest: Collected vs Expected</h3>
+                  <p class="panel-sub">Track whether collections keep pace with monthly accruals</p>
+                </div>
+              </div>
+              <div class="panel-body" id="anInterestChart"></div>
+            </article>
+
+            <article class="panel analytics-wide">
+              <div class="panel-header">
+                <div>
+                  <h3 class="panel-title">Monthly Cash Flow Breakdown</h3>
+                  <p class="panel-sub">Interest earned vs principal repayments received</p>
+                </div>
+              </div>
+              <div class="panel-body" id="anCashflowChart"></div>
+            </article>
+
+            <article class="panel">
+              <div class="panel-header">
+                <div>
+                  <h3 class="panel-title">Loan Status Mix</h3>
+                  <p class="panel-sub">Active &amp; settled distribution</p>
+                </div>
+              </div>
+              <div class="panel-body" id="anStatusDonut"></div>
+            </article>
+
+            <article class="panel">
+              <div class="panel-header">
+                <div>
+                  <h3 class="panel-title">Total Collections Split</h3>
+                  <p class="panel-sub">Interest vs Principal received</p>
+                </div>
+              </div>
+              <div class="panel-body" id="anSplitDonut"></div>
+            </article>
+
+            <article class="panel">
+              <div class="panel-header">
+                <div>
+                  <h3 class="panel-title">Active Exposure by Category</h3>
+                  <p class="panel-sub">Remaining principal distribution</p>
+                </div>
+              </div>
+              <div class="panel-body" id="anCategoryBars"></div>
+            </article>
+
+            <article class="panel">
+              <div class="panel-header">
+                <div>
+                  <h3 class="panel-title">Portfolio Benchmarks</h3>
+                  <p class="panel-sub">Key sizing metrics</p>
+                </div>
+              </div>
+              <div class="panel-body" id="anBenchmarks"></div>
+            </article>
+          </div>
+
+          <article class="panel" style="margin-top:16px;">
+            <div class="panel-header">
+              <div>
+                <h3 class="panel-title">Borrower Exposure &amp; Earnings</h3>
+                <p class="panel-sub">Ranked by remaining active principal</p>
+              </div>
+            </div>
+            <div class="table-scroll">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Friend</th>
+                    <th>Status</th>
+                    <th class="text-right">Original</th>
+                    <th class="text-right">Remaining</th>
+                    <th class="text-right">Interest Earned</th>
+                    <th class="text-right">Pending</th>
+                    <th class="text-right">Collection %</th>
+                  </tr>
+                </thead>
+                <tbody id="anBorrowersBody"></tbody>
+              </table>
+            </div>
+          </article>
+        </section>
+
+        <!-- VIEW 5: REPORTS -->
+        <section class="view-panel hidden" id="view-reports" aria-label="Reports and statements">
+          <div class="reports-grid">
+            <article class="panel">
+              <div class="panel-header">
+                <div>
+                  <h2 class="panel-title">Export Center</h2>
+                  <p class="panel-sub">Download spreadsheets or shareable summaries</p>
+                </div>
+              </div>
+              <div class="panel-body export-cards">
+                <button type="button" class="export-tile" id="repLoansCsvBtn">
+                  <div class="export-icon"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="8" y1="13" x2="16" y2="13"></line><line x1="8" y1="17" x2="16" y2="17"></line></svg></div>
+                  <div>
+                    <strong>Loans Ledger (CSV)</strong>
+                    <span>All loans with balances, rates, due dates &amp; pending interest</span>
+                  </div>
+                </button>
+                <button type="button" class="export-tile" id="repPaymentsCsvBtn">
+                  <div class="export-icon"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"></rect><path d="M3 9h18M9 21V9"></path></svg></div>
+                  <div>
+                    <strong>Payment History (CSV)</strong>
+                    <span>Full payment log formatted for Excel &amp; Google Sheets</span>
+                  </div>
+                </button>
+                <button type="button" class="export-tile" id="repJsonBackupBtn">
+                  <div class="export-icon"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg></div>
+                  <div>
+                    <strong>Complete Backup (JSON)</strong>
+                    <span>Loans, payments &amp; settings for safe device transfer</span>
+                  </div>
+                </button>
+                <button type="button" class="export-tile" id="repCopySummaryBtn">
+                  <div class="export-icon"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg></div>
+                  <div>
+                    <strong>Copy Portfolio Summary</strong>
+                    <span>Plain-text snapshot ready for WhatsApp or notes</span>
+                  </div>
+                </button>
+              </div>
+            </article>
+
+            <article class="panel">
+              <div class="panel-header">
+                <div>
+                  <h2 class="panel-title">Account Statement Generator</h2>
+                  <p class="panel-sub">Preview &amp; print or save as PDF</p>
+                </div>
+                <button type="button" class="btn btn-primary btn-sm" id="repPrintBtn">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 6 2 18 2 18 9"></polyline><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"></path><rect x="6" y="14" width="12" height="8"></rect></svg>
+                  Print / PDF
+                </button>
+              </div>
+              <div class="panel-body">
+                <div class="form-row">
+                  <div class="form-group">
+                    <label for="repScopeSelect">Statement Scope</label>
+                    <select id="repScopeSelect"><option value="all">Full Portfolio Summary</option></select>
+                  </div>
+                  <div class="form-group">
+                    <label for="repPeriodSelect">Payment Period</label>
+                    <select id="repPeriodSelect">
+                      <option value="all">All Time</option>
+                      <option value="this-month">This Month</option>
+                      <option value="last-3m">Last 3 Months</option>
+                      <option value="this-year">This Year</option>
+                      <option value="custom">Custom Range</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="form-row hidden" id="repCustomDatesRow">
+                  <div class="form-group">
+                    <label for="repFromDate">From Date</label>
+                    <input type="date" id="repFromDate" />
+                  </div>
+                  <div class="form-group">
+                    <label for="repToDate">To Date</label>
+                    <input type="date" id="repToDate" />
+                  </div>
+                </div>
+              </div>
+            </article>
+          </div>
+
+          <!-- Printable Statement Preview -->
+          <article class="panel statement-sheet" id="statementPreview" style="margin-top:16px;"></article>
+        </section>
+
+        <!-- VIEW 6: SETTINGS -->
+        <section class="view-panel hidden" id="view-settings" aria-label="Application settings">
+          <div class="settings-grid">
+            <!-- Profile & Reminder Identity -->
+            <article class="panel">
+              <div class="panel-header">
+                <div>
+                  <h2 class="panel-title">Profile &amp; Payment Details</h2>
+                  <p class="panel-sub">Shown on reminders, receipts &amp; PDF statements</p>
+                </div>
+              </div>
+              <form class="panel-body" id="settingsProfileForm">
+                <div class="form-group">
+                  <label for="setLenderName">Your Name / Brand</label>
+                  <input type="text" id="setLenderName" placeholder="e.g. Yashwanth Dodla" maxlength="60" />
+                </div>
+                <div class="form-group">
+                  <label for="setUpiId">UPI ID <span class="opt">(optional, included in reminders)</span></label>
+                  <input type="text" id="setUpiId" placeholder="e.g. name@okaxis" maxlength="80" />
+                </div>
+                <div class="form-group">
+                  <label for="setReminderTone">Default Reminder Tone</label>
+                  <select id="setReminderTone">
+                    <option value="friendly">Friendly (casual)</option>
+                    <option value="polite">Polite (warm)</option>
+                    <option value="formal">Formal (professional)</option>
+                  </select>
+                </div>
+                <button type="submit" class="btn btn-primary btn-sm">Save Profile</button>
+              </form>
+            </article>
+
+            <!-- Lending Preferences -->
+            <article class="panel">
+              <div class="panel-header">
+                <div>
+                  <h2 class="panel-title">Lending Preferences</h2>
+                  <p class="panel-sub">Defaults for new loans, alerts &amp; display</p>
+                </div>
+              </div>
+              <form class="panel-body" id="settingsPrefsForm">
+                <div class="form-row">
+                  <div class="form-group">
+                    <label for="setDefaultRate">Default Rate (% / month)</label>
+                    <input type="number" id="setDefaultRate" min="0.01" max="100" step="0.01" />
+                  </div>
+                  <div class="form-group">
+                    <label for="setDueSoonDays">Due Soon Alert (days)</label>
+                    <input type="number" id="setDueSoonDays" min="1" max="14" step="1" />
+                  </div>
+                </div>
+                <div class="form-group">
+                  <label for="setDefaultMethod">Default Payment Method</label>
+                  <select id="setDefaultMethod"></select>
+                </div>
+                <label class="switch-row">
+                  <span>
+                    <strong>Compact Currency Numbers</strong>
+                    <small>Show ₹1.25L instead of ₹1,25,000 on KPI cards</small>
+                  </span>
+                  <input type="checkbox" id="setCompactNumbers" />
+                </label>
+                <label class="switch-row">
+                  <span>
+                    <strong>Browser Notifications</strong>
+                    <small id="browserNotifStatus">Optional OS alert when loans are overdue or due soon</small>
+                  </span>
+                  <input type="checkbox" id="setBrowserNotifs" />
+                </label>
+                <button type="submit" class="btn btn-primary btn-sm">Save Preferences</button>
+              </form>
+            </article>
+
+            <!-- Security & Privacy -->
+            <article class="panel">
+              <div class="panel-header">
+                <div>
+                  <h2 class="panel-title">Security &amp; App Lock</h2>
+                  <p class="panel-sub">PIN is stored locally as a salted SHA-256 hash</p>
+                </div>
+                <span class="status-badge badge-settled" id="pinStatusBadge">Off</span>
+              </div>
+              <div class="panel-body">
+                <div class="form-group">
+                  <label for="setAutoLock">Auto-Lock When App Is Hidden</label>
+                  <select id="setAutoLock">
+                    <option value="0">Immediately</option>
+                    <option value="1">After 1 minute</option>
+                    <option value="5">After 5 minutes</option>
+                    <option value="15">After 15 minutes</option>
+                    <option value="-1">Never (manual lock only)</option>
+                  </select>
+                </div>
+                <div class="security-btn-row">
+                  <button type="button" class="btn btn-primary btn-sm" id="setupPinBtn">Enable PIN Lock</button>
+                  <button type="button" class="btn btn-secondary btn-sm hidden" id="changePinBtn">Change PIN</button>
+                  <button type="button" class="btn btn-ghost btn-sm text-danger hidden" id="disablePinBtn">Disable PIN</button>
+                  <button type="button" class="btn btn-secondary btn-sm hidden" id="lockNowBtn">Lock Now</button>
+                </div>
+                <p class="help-note">Your financial data never leaves this browser. Note: forgotten PINs cannot be recovered from a server — clearing browser site data removes the lock along with stored data, so keep JSON backups safe.</p>
+              </div>
+            </article>
+
+            <!-- Data & Backup -->
+            <article class="panel">
+              <div class="panel-header">
+                <div>
+                  <h2 class="panel-title">Data &amp; Backup</h2>
+                  <p class="panel-sub" id="lastBackupLabel">No backup exported yet</p>
+                </div>
+              </div>
+              <div class="panel-body">
+                <div class="storage-meter">
+                  <div class="storage-meter-top">
+                    <span>Local Storage Usage</span>
+                    <strong class="tabular" id="storageUsageText">0 KB</strong>
+                  </div>
+                  <div class="progress-track">
+                    <div class="progress-fill" id="storageUsageBar" style="width:1%"></div>
+                  </div>
+                </div>
+
+                <div class="data-btn-grid">
+                  <button type="button" class="btn btn-primary btn-sm" id="setExportJsonBtn">Export Backup (JSON)</button>
+                  <label class="btn btn-secondary btn-sm" for="importFileInput">
+                    Import Backup (JSON)
+                    <input type="file" id="importFileInput" accept=".json,application/json" class="sr-only" />
+                  </label>
+                  <button type="button" class="btn btn-secondary btn-sm hidden" id="undoImportBtn">Undo Last Import</button>
+                  <button type="button" class="btn btn-secondary btn-sm" data-trigger="load-sample">Add Sample Data</button>
+                  <button type="button" class="btn btn-ghost btn-sm text-danger" id="clearAllDataBtn">Clear All Data</button>
+                </div>
+              </div>
+            </article>
+          </div>
+
+          <footer class="settings-footer">
+            <strong>PennyWise v2.0</strong> · 100% client-side, offline-ready PWA · All financial data stays privately inside your device's <code>localStorage</code>.
+          </footer>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- MOBILE BOTTOM NAVIGATION -->
+  <nav class="bottom-nav" aria-label="Mobile navigation">
+    <button type="button" class="bn-item active" data-nav="dashboard">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="3" width="7" height="7" rx="1.5"></rect><rect x="14" y="3" width="7" height="7" rx="1.5"></rect><rect x="14" y="14" width="7" height="7" rx="1.5"></rect><rect x="3" y="14" width="7" height="7" rx="1.5"></rect></svg>
+      <span>Home</span>
+    </button>
+    <button type="button" class="bn-item" data-nav="loans">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle><path d="M22 21v-2a4 4 0 0 0-3-3.87"></path></svg>
+      <span>Loans</span>
+    </button>
+    <button type="button" class="bn-item" data-nav="history">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"></path><path d="M3 3v5h5"></path><path d="M12 7v5l4 2"></path></svg>
+      <span>History</span>
+    </button>
+    <button type="button" class="bn-item" data-nav="analytics">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><line x1="18" y1="20" x2="18" y2="10"></line><line x1="12" y1="20" x2="12" y2="4"></line><line x1="6" y1="20" x2="6" y2="14"></line></svg>
+      <span>Analytics</span>
+    </button>
+    <button type="button" class="bn-item" id="mobileMoreBtn" data-nav-group="more">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="1"></circle><circle cx="19" cy="12" r="1"></circle><circle cx="5" cy="12" r="1"></circle></svg>
+      <span>More</span>
+    </button>
+  </nav>
+
+  <!-- NOTIFICATION CENTER DRAWER -->
+  <div class="drawer-backdrop hidden" id="notifDrawer" role="dialog" aria-modal="true" aria-labelledby="notifTitle">
+    <div class="drawer">
+      <div class="modal-header">
+        <div>
+          <h2 id="notifTitle">Notifications</h2>
+          <p class="modal-subtitle" id="notifSub">Due dates &amp; ledger reminders</p>
         </div>
-
-        <!-- Empty State (filtered) -->
-        <div class="empty-state empty-state-compact hidden" id="emptyStateFiltered">
-          <h3>No matching loans</h3>
-          <p id="emptyFilteredText">Try switching the filter or clearing your search.</p>
-          <button type="button" class="btn btn-secondary btn-sm" id="resetFiltersBtn">Show Active Loans</button>
+        <div class="header-inline-actions">
+          <button type="button" class="btn btn-ghost btn-sm" id="markAllReadBtn">Mark all read</button>
+          <button type="button" class="btn btn-icon btn-ghost" data-close-modal="notifDrawer" aria-label="Close notifications">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+          </button>
         </div>
-      </section>
+      </div>
+      <div class="drawer-body" id="notifList"></div>
+    </div>
+  </div>
 
-      <!-- PAYMENT HISTORY VIEW -->
-      <section id="historyView" class="view-panel hidden" role="tabpanel" aria-labelledby="tabHistory">
-        <div class="history-summary">
-          <div class="mini-stat">
-            <span class="mini-stat-label">Interest Received</span>
-            <span class="mini-stat-value tabular text-emerald" id="historyInterestTotal">₹0</span>
-          </div>
-          <div class="mini-stat">
-            <span class="mini-stat-label">Principal Repaid</span>
-            <span class="mini-stat-value tabular" id="historyPrincipalTotal">₹0</span>
-          </div>
-          <div class="mini-stat">
-            <span class="mini-stat-label">Entries</span>
-            <span class="mini-stat-value tabular" id="historyCountTotal">0</span>
-          </div>
-        </div>
-
-        <div class="toolbar">
-          <div class="filter-pills" role="group" aria-label="Filter payments by type">
-            <button type="button" class="pill active" data-history-filter="all">All</button>
-            <button type="button" class="pill" data-history-filter="interest">Interest</button>
-            <button type="button" class="pill" data-history-filter="principal">Principal</button>
-          </div>
-          <div class="toolbar-controls">
-            <select id="historyFriendFilter" aria-label="Filter history by friend">
-              <option value="all">All friends</option>
-            </select>
-          </div>
-        </div>
-
-        <div class="history-card" id="historyListWrap">
-          <div class="table-responsive">
-            <table class="history-table">
-              <thead>
-                <tr>
-                  <th>Date</th>
-                  <th>Friend</th>
-                  <th>Type</th>
-                  <th>Note</th>
-                  <th class="text-right">Amount</th>
-                  <th class="text-right" aria-label="Actions"></th>
-                </tr>
-              </thead>
-              <tbody id="historyTableBody"></tbody>
-            </table>
-          </div>
-          <div class="history-mobile-list" id="historyMobileList"></div>
-        </div>
-
-        <div class="empty-state empty-state-compact hidden" id="historyEmptyState">
-          <h3>No payments recorded yet</h3>
-          <p>Tap "Record Payment" on any friend's loan card to log an interest payment or principal repayment.</p>
-        </div>
-      </section>
-    </main>
-
-    <footer class="app-footer">
-      <p>Data stays saved locally in your browser via <code>localStorage</code>. <button type="button" class="link-btn" id="footerBackupBtn">Export or manage backup</button></p>
-    </footer>
+  <!-- MOBILE MORE SHEET -->
+  <div class="modal-backdrop hidden" id="moreSheet" role="dialog" aria-modal="true" aria-label="More options">
+    <div class="modal modal-sm">
+      <div class="modal-header">
+        <h2>More</h2>
+        <button type="button" class="btn btn-icon btn-ghost" data-close-modal="moreSheet" aria-label="Close">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+        </button>
+      </div>
+      <div class="modal-body more-menu">
+        <button type="button" class="more-menu-item" data-nav="reports" data-close-modal="moreSheet">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline></svg>
+          <div><strong>Reports &amp; Statements</strong><span>CSV exports &amp; printable PDF statements</span></div>
+        </button>
+        <button type="button" class="more-menu-item" data-nav="settings" data-close-modal="moreSheet">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>
+          <div><strong>Settings &amp; Security</strong><span>UPI ID, alerts, PIN lock &amp; backup</span></div>
+        </button>
+        <button type="button" class="more-menu-item hidden" id="moreLockBtn" data-close-modal="moreSheet">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg>
+          <div><strong>Lock App</strong><span>Require PIN immediately</span></div>
+        </button>
+      </div>
+    </div>
   </div>
 
   <!-- MODAL: Add / Edit Loan -->
   <div class="modal-backdrop hidden" id="loanModal" role="dialog" aria-modal="true" aria-labelledby="loanModalTitle">
-    <div class="modal">
+    <div class="modal modal-md">
       <div class="modal-header">
         <h2 id="loanModalTitle">Add New Loan</h2>
-        <button type="button" class="btn btn-icon btn-ghost" data-close-modal="loanModal" aria-label="Close modal">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+        <button type="button" class="btn btn-icon btn-ghost" data-close-modal="loanModal" aria-label="Close">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
         </button>
       </div>
       <form id="loanForm" class="modal-body" novalidate>
         <input type="hidden" id="loanIdInput" />
-
-        <div class="form-group">
-          <label for="friendNameInput">Friend's Name <span class="req">*</span></label>
-          <input type="text" id="friendNameInput" placeholder="e.g. Rohan Sharma" maxlength="60" required />
-          <p class="field-error" id="friendNameError"></p>
+        <div class="form-row">
+          <div class="form-group">
+            <label for="friendNameInput">Friend's Name <span class="req">*</span></label>
+            <input type="text" id="friendNameInput" placeholder="e.g. Rohan Sharma" maxlength="80" required />
+            <p class="field-error" id="friendNameError"></p>
+          </div>
+          <div class="form-group">
+            <label for="friendPhoneInput">Phone <span class="opt">(for reminders)</span></label>
+            <input type="tel" id="friendPhoneInput" placeholder="e.g. 9876543210" maxlength="20" inputmode="tel" />
+          </div>
         </div>
-
         <div class="form-row">
           <div class="form-group">
             <label for="principalInput">Principal Amount (₹) <span class="req">*</span></label>
@@ -275,11 +869,10 @@
           </div>
           <div class="form-group">
             <label for="rateInput">Interest Rate (% / month) <span class="req">*</span></label>
-            <input type="number" id="rateInput" placeholder="2" min="0.01" max="100" step="0.01" inputmode="decimal" required />
+            <input type="number" id="rateInput" placeholder="2" min="0" max="100" step="0.01" inputmode="decimal" required />
             <p class="field-error" id="rateError"></p>
           </div>
         </div>
-
         <div class="form-row">
           <div class="form-group">
             <label for="startDateInput">Start Date <span class="req">*</span></label>
@@ -287,27 +880,28 @@
             <p class="field-error" id="startDateError"></p>
           </div>
           <div class="form-group">
-            <label for="loanNoteInput">Note <span class="opt">(optional)</span></label>
-            <input type="text" id="loanNoteInput" placeholder="e.g. UPI transfer" maxlength="80" />
+            <label for="categoryInput">Category</label>
+            <select id="categoryInput"></select>
           </div>
         </div>
+        <div class="form-group">
+          <label for="interestModeInput">Interest Calculation Method</label>
+          <select id="interestModeInput">
+            <option value="reducing">Monthly Simple — Remaining Principal (recommended)</option>
+            <option value="flat">Flat Monthly — Original Principal</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label for="loanNoteInput">Note <span class="opt">(optional)</span></label>
+          <input type="text" id="loanNoteInput" placeholder="e.g. UPI transfer, wedding advance" maxlength="200" />
+        </div>
 
-        <!-- Live Calculation Preview -->
-        <div class="preview-box" id="loanPreviewBox">
-          <div class="preview-title">Live Calculation</div>
+        <div class="preview-box">
+          <div class="preview-title">Live Calculation Preview</div>
           <div class="preview-grid">
-            <div>
-              <span class="preview-label">Monthly Interest</span>
-              <span class="preview-value tabular" id="previewMonthlyInt">₹0</span>
-            </div>
-            <div>
-              <span class="preview-label">First Due Date</span>
-              <span class="preview-value" id="previewFirstDue">—</span>
-            </div>
-            <div>
-              <span class="preview-label">Accrued Till Today</span>
-              <span class="preview-value tabular" id="previewAccrued">₹0</span>
-            </div>
+            <div><span class="preview-label">Monthly Interest</span><span class="preview-value tabular" id="previewMonthlyInt">₹0</span></div>
+            <div><span class="preview-label">First Due Date</span><span class="preview-value" id="previewFirstDue">—</span></div>
+            <div><span class="preview-label">Accrued Till Today</span><span class="preview-value tabular" id="previewAccrued">₹0</span></div>
           </div>
         </div>
 
@@ -319,39 +913,31 @@
     </div>
   </div>
 
-  <!-- MODAL: Record Payment -->
+  <!-- MODAL: Record / Edit Payment -->
   <div class="modal-backdrop hidden" id="paymentModal" role="dialog" aria-modal="true" aria-labelledby="paymentModalTitle">
-    <div class="modal">
+    <div class="modal modal-md">
       <div class="modal-header">
         <div>
           <h2 id="paymentModalTitle">Record Payment</h2>
           <p class="modal-subtitle" id="paymentModalSubtitle"></p>
         </div>
-        <button type="button" class="btn btn-icon btn-ghost" data-close-modal="paymentModal" aria-label="Close modal">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+        <button type="button" class="btn btn-icon btn-ghost" data-close-modal="paymentModal" aria-label="Close">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
         </button>
       </div>
       <form id="paymentForm" class="modal-body" novalidate>
         <input type="hidden" id="paymentLoanIdInput" />
+        <input type="hidden" id="paymentEditIdInput" />
 
         <div class="loan-snapshot">
-          <div class="snap-item">
-            <span>Remaining Principal</span>
-            <strong class="tabular" id="snapPrincipal">₹0</strong>
-          </div>
-          <div class="snap-item">
-            <span>Monthly Interest</span>
-            <strong class="tabular" id="snapMonthly">₹0</strong>
-          </div>
-          <div class="snap-item">
-            <span>Pending Interest</span>
-            <strong class="tabular text-danger" id="snapPending">₹0</strong>
-          </div>
+          <div class="snap-item"><span>Remaining Principal</span><strong class="tabular" id="snapPrincipal">₹0</strong></div>
+          <div class="snap-item"><span>Monthly Interest</span><strong class="tabular" id="snapMonthly">₹0</strong></div>
+          <div class="snap-item"><span>Pending Interest</span><strong class="tabular" id="snapPending">₹0</strong></div>
         </div>
 
         <div class="segmented-control" role="radiogroup" aria-label="Payment type">
-          <button type="button" class="seg-btn active" data-payment-type="interest" id="payTypeInterest">Interest Payment</button>
-          <button type="button" class="seg-btn" data-payment-type="principal" id="payTypePrincipal">Principal Repayment</button>
+          <button type="button" class="seg-btn active" id="payTypeInterest">Interest Payment</button>
+          <button type="button" class="seg-btn" id="payTypePrincipal">Principal Repayment</button>
         </div>
 
         <div class="quick-amounts" id="quickAmountsRow"></div>
@@ -369,19 +955,29 @@
           </div>
         </div>
 
-        <div class="form-group">
-          <label for="paymentNoteInput">Note <span class="opt">(optional)</span></label>
-          <input type="text" id="paymentNoteInput" placeholder="e.g. GPay, Cash, Bank transfer" maxlength="80" />
+        <div class="form-row">
+          <div class="form-group">
+            <label for="paymentMethodInput">Payment Method</label>
+            <select id="paymentMethodInput"></select>
+          </div>
+          <div class="form-group">
+            <label for="paymentRefInput">Ref / UTR <span class="opt">(optional)</span></label>
+            <input type="text" id="paymentRefInput" placeholder="e.g. UPI ref ID" maxlength="60" />
+          </div>
         </div>
 
-        <!-- Optional checkbox when settling full principal while interest is pending -->
+        <div class="form-group">
+          <label for="paymentNoteInput">Note <span class="opt">(optional)</span></label>
+          <input type="text" id="paymentNoteInput" placeholder="e.g. Paid via GPay" maxlength="200" />
+        </div>
+
         <label class="checkbox-card hidden" id="settleInterestOption">
           <input type="checkbox" id="alsoSettleInterestCheck" />
-          <span id="alsoSettleInterestText">Also record pending interest payment</span>
+          <span id="alsoSettleInterestText">Also settle pending interest</span>
         </label>
 
         <div class="preview-box preview-box-compact" id="paymentEffectBox">
-          <span id="paymentEffectText">Enter an amount to see updated balance.</span>
+          <span id="paymentEffectText">Enter an amount to preview the updated balance.</span>
         </div>
 
         <div class="modal-footer">
@@ -392,7 +988,7 @@
     </div>
   </div>
 
-  <!-- MODAL: Loan Details & Per-Loan History -->
+  <!-- MODAL: Loan Details & Cycle Schedule -->
   <div class="modal-backdrop hidden" id="detailsModal" role="dialog" aria-modal="true" aria-labelledby="detailsModalTitle">
     <div class="modal modal-lg">
       <div class="modal-header">
@@ -403,61 +999,115 @@
             <p class="modal-subtitle" id="detailsMeta"></p>
           </div>
         </div>
-        <button type="button" class="btn btn-icon btn-ghost" data-close-modal="detailsModal" aria-label="Close modal">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+        <button type="button" class="btn btn-icon btn-ghost" data-close-modal="detailsModal" aria-label="Close">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
         </button>
       </div>
       <div class="modal-body" id="detailsBody"></div>
       <div class="modal-footer modal-footer-between">
         <div class="footer-left-actions">
           <button type="button" class="btn btn-ghost btn-sm text-danger" id="detailsDeleteBtn">Delete</button>
-          <button type="button" class="btn btn-secondary btn-sm" id="detailsEditBtn">Edit Loan</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="detailsEditBtn">Edit</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="detailsRemindBtn">Remind</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="detailsStatementBtn">Statement</button>
         </div>
-        <button type="button" class="btn btn-primary" id="detailsRecordBtn">Record Payment</button>
+        <button type="button" class="btn btn-primary btn-sm" id="detailsRecordBtn">Record Payment</button>
       </div>
     </div>
   </div>
 
-  <!-- MODAL: Data & Backup -->
-  <div class="modal-backdrop hidden" id="dataModal" role="dialog" aria-modal="true" aria-labelledby="dataModalTitle">
-    <div class="modal modal-sm">
+  <!-- MODAL: Reminder Composer -->
+  <div class="modal-backdrop hidden" id="reminderModal" role="dialog" aria-modal="true" aria-labelledby="reminderTitle">
+    <div class="modal modal-md">
       <div class="modal-header">
-        <h2 id="dataModalTitle">Data &amp; Backup</h2>
-        <button type="button" class="btn btn-icon btn-ghost" data-close-modal="dataModal" aria-label="Close modal">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+        <div>
+          <h2 id="reminderTitle">Send Payment Reminder</h2>
+          <p class="modal-subtitle" id="reminderSubtitle"></p>
+        </div>
+        <button type="button" class="btn btn-icon btn-ghost" data-close-modal="reminderModal" aria-label="Close">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
         </button>
       </div>
-      <div class="modal-body data-options">
-        <p class="data-intro">All your loans and payments are stored privately inside this browser using <code>localStorage</code>.</p>
-        <button type="button" class="data-action-btn" id="exportDataBtn">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
-          <div>
-            <strong>Export Backup (JSON)</strong>
-            <span>Download a copy of all loans &amp; payment logs</span>
-          </div>
+      <div class="modal-body">
+        <div class="segmented-sm" role="group" aria-label="Message tone">
+          <button type="button" class="seg-sm-btn active" data-rem-tone="friendly">Friendly</button>
+          <button type="button" class="seg-sm-btn" data-rem-tone="polite">Polite</button>
+          <button type="button" class="seg-sm-btn" data-rem-tone="formal">Formal</button>
+        </div>
+        <div class="form-group">
+          <label for="reminderMessageInput">Message Preview (editable)</label>
+          <textarea id="reminderMessageInput" rows="6"></textarea>
+        </div>
+        <p class="help-note" id="reminderPhoneHint"></p>
+      </div>
+      <div class="modal-footer modal-footer-wrap">
+        <button type="button" class="btn btn-secondary btn-sm" id="remCopyBtn">Copy Message</button>
+        <a class="btn btn-secondary btn-sm" id="remSmsLink" href="#">SMS</a>
+        <a class="btn btn-primary btn-sm" id="remWhatsAppLink" target="_blank" rel="noopener noreferrer" href="#">WhatsApp</a>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: Payment Receipt -->
+  <div class="modal-backdrop hidden" id="receiptModal" role="dialog" aria-modal="true" aria-labelledby="receiptTitle">
+    <div class="modal modal-sm">
+      <div class="modal-header">
+        <h2 id="receiptTitle">Payment Receipt</h2>
+        <button type="button" class="btn btn-icon btn-ghost" data-close-modal="receiptModal" aria-label="Close">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
         </button>
-        <label class="data-action-btn" for="importFileInput">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>
-          <div>
-            <strong>Import Backup (JSON)</strong>
-            <span>Restore previously exported data</span>
-          </div>
-          <input type="file" id="importFileInput" accept=".json,application/json" class="sr-only" />
-        </label>
-        <button type="button" class="data-action-btn" id="loadSampleBtn">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"></rect><path d="M3 9h18M9 21V9"></path></svg>
-          <div>
-            <strong>Add Sample Loans</strong>
-            <span>Populate demo friends to preview due &amp; overdue states</span>
-          </div>
+      </div>
+      <div class="modal-body" id="receiptBody"></div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary btn-sm" id="receiptCopyBtn">Copy Receipt</button>
+        <a class="btn btn-primary btn-sm" id="receiptShareBtn" target="_blank" rel="noopener noreferrer" href="#">Share on WhatsApp</a>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: Setup / Change PIN -->
+  <div class="modal-backdrop hidden" id="pinSetupModal" role="dialog" aria-modal="true" aria-labelledby="pinSetupTitle">
+    <div class="modal modal-sm">
+      <div class="modal-header">
+        <h2 id="pinSetupTitle">Set App Lock PIN</h2>
+        <button type="button" class="btn btn-icon btn-ghost" data-close-modal="pinSetupModal" aria-label="Close">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
         </button>
-        <button type="button" class="data-action-btn data-action-danger" id="clearAllDataBtn">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path><path d="M10 11v6M14 11v6"></path><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"></path></svg>
-          <div>
-            <strong>Clear All Data</strong>
-            <span>Permanently delete all loans and payment history</span>
-          </div>
+      </div>
+      <form class="modal-body" id="pinSetupForm" novalidate>
+        <div class="form-group">
+          <label for="newPinInput">New PIN (4 or 6 digits)</label>
+          <input type="password" id="newPinInput" inputmode="numeric" pattern="\d*" maxlength="6" placeholder="••••" autocomplete="new-password" required />
+        </div>
+        <div class="form-group">
+          <label for="confirmPinInput">Confirm PIN</label>
+          <input type="password" id="confirmPinInput" inputmode="numeric" pattern="\d*" maxlength="6" placeholder="••••" autocomplete="new-password" required />
+        </div>
+        <p class="field-error" id="pinSetupError"></p>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" data-close-modal="pinSetupModal">Cancel</button>
+          <button type="submit" class="btn btn-primary">Save PIN</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: Import Backup Options -->
+  <div class="modal-backdrop hidden" id="importModal" role="dialog" aria-modal="true" aria-labelledby="importTitle">
+    <div class="modal modal-sm">
+      <div class="modal-header">
+        <h2 id="importTitle">Import Backup</h2>
+        <button type="button" class="btn btn-icon btn-ghost" data-close-modal="importModal" aria-label="Close">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
         </button>
+      </div>
+      <div class="modal-body">
+        <p class="confirm-text" id="importSummaryText"></p>
+        <div class="preview-box preview-box-compact">A safety snapshot of your current data is saved automatically before importing so you can undo anytime.</div>
+      </div>
+      <div class="modal-footer modal-footer-between">
+        <button type="button" class="btn btn-secondary btn-sm" id="importMergeBtn">Merge</button>
+        <button type="button" class="btn btn-primary btn-sm" id="importReplaceBtn">Replace All</button>
       </div>
     </div>
   </div>
@@ -466,25 +1116,27 @@
   <div class="modal-backdrop hidden" id="confirmModal" role="dialog" aria-modal="true" aria-labelledby="confirmTitle">
     <div class="modal modal-sm">
       <div class="modal-header">
-        <h2 id="confirmTitle">Are you sure?</h2>
-        <button type="button" class="btn btn-icon btn-ghost" data-close-modal="confirmModal" aria-label="Close modal">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+        <h2 id="confirmTitle">Confirm Action</h2>
+        <button type="button" class="btn btn-icon btn-ghost" data-close-modal="confirmModal" aria-label="Close">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
         </button>
       </div>
       <div class="modal-body">
-        <p id="confirmMessage" class="confirm-text"></p>
+        <p class="confirm-text" id="confirmMessage"></p>
       </div>
       <div class="modal-footer">
         <button type="button" class="btn btn-secondary" data-close-modal="confirmModal">Cancel</button>
-        <button type="button" class="btn btn-danger" id="confirmActionBtn">Delete</button>
+        <button type="button" class="btn btn-danger" id="confirmActionBtn">Confirm</button>
       </div>
     </div>
   </div>
 
-  <!-- Toast Notifications -->
+  <!-- TOAST CONTAINER -->
   <div class="toast-container" id="toastContainer" aria-live="polite" aria-atomic="true"></div>
 
-  <script src="app.js"></script>
+  <script src="js/core.js"></script>
+  <script src="js/charts.js"></script>
+  <script src="js/app.js"></script>
   <script>
     if (
       'serviceWorker' in navigator &&

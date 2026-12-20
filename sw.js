@@ -1,9 +1,11 @@
-const CACHE_NAME = 'pennywise-cache-v1';
+const CACHE_NAME = 'pennywise-cache-v2';
 const APP_ASSETS = [
   './',
   './index.html',
   './styles.css',
-  './app.js',
+  './js/core.js',
+  './js/charts.js',
+  './js/app.js',
   './manifest.json',
   './icon.svg',
   './icon-192.png',
@@ -36,13 +38,32 @@ self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
 
   const url = new URL(event.request.url);
-  // Only handle same-origin requests with cache-first fallback
   if (url.origin !== self.location.origin) return;
 
+  const isNavigation =
+    event.request.mode === 'navigate' ||
+    (event.request.headers.get('accept') || '').includes('text/html');
+
+  // Network-first for HTML navigations so updates ship immediately, with offline cache fallback
+  if (isNavigation) {
+    event.respondWith(
+      fetch(event.request)
+        .then((response) => {
+          if (response && response.status === 200) {
+            const copy = response.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put('./index.html', copy));
+          }
+          return response;
+        })
+        .catch(() => caches.match('./index.html'))
+    );
+    return;
+  }
+
+  // Stale-while-revalidate for static assets
   event.respondWith(
     caches.match(event.request).then((cached) => {
-      if (cached) return cached;
-      return fetch(event.request)
+      const fetchPromise = fetch(event.request)
         .then((response) => {
           if (response && response.status === 200 && response.type === 'basic') {
             const copy = response.clone();
@@ -50,7 +71,9 @@ self.addEventListener('fetch', (event) => {
           }
           return response;
         })
-        .catch(() => caches.match('./index.html'));
+        .catch(() => cached);
+
+      return cached || fetchPromise;
     })
   );
 });
