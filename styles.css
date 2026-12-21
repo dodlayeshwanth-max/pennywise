@@ -914,9 +914,9 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 @keyframes slideUp { from { transform: translateY(22px); opacity: 0.9; } to { transform: translateY(0); opacity: 1; } }
 
 /* Forms */
-.form-row { display: grid; grid-template-columns: 1fr; gap: 12px; }
+.form-row { display: grid; grid-template-columns: 1fr; gap: 12px; align-items: end; }
 .form-group { display: flex; flex-direction: column; gap: 5px; }
-.form-group label { font-size: 0.8rem; font-weight: 600; color: var(--text); }
+.form-group label { font-size: 0.8rem; font-weight: 600; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .req { color: var(--danger); }
 .opt { font-weight: 400; color: var(--text-muted); }
 .form-group input, .form-group select, .form-group textarea {

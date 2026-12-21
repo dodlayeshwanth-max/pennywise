@@ -25,6 +25,7 @@ const allowedOrigins = String(process.env.CORS_ORIGIN || '*')
   .filter(Boolean);
 
 const app = express();
+app.set('trust proxy', 1);
 app.use(helmet());
 app.use(
   cors({
@@ -51,6 +52,7 @@ const authLimiter = rateLimit({
 const DB_NAME = process.env.DB_NAME || 'pennywise';
 const DB_HOST = process.env.DB_HOST || '127.0.0.1';
 const DB_SSL = process.env.DB_SSL === 'true';
+const DB_SSL_CA = process.env.DB_SSL_CA ? process.env.DB_SSL_CA.replace(/\\n/g, '\n') : undefined;
 const isLocalDb = DB_HOST === '127.0.0.1' || DB_HOST === 'localhost' || DB_HOST === '::1';
 
 const dbBaseConfig = {
@@ -58,7 +60,7 @@ const dbBaseConfig = {
   port: Number(process.env.DB_PORT) || 3306,
   user: process.env.DB_USER || 'root',
   password: process.env.DB_PASSWORD || '',
-  ssl: DB_SSL ? { rejectUnauthorized: true } : undefined,
+  ssl: DB_SSL ? (DB_SSL_CA ? { ca: DB_SSL_CA, rejectUnauthorized: true } : { rejectUnauthorized: true }) : undefined,
   // Required by MySQL 8+ caching_sha2_password on non-TLS local loopback connections
   allowPublicKeyRetrieval: !DB_SSL && isLocalDb,
   timezone: 'Z',
@@ -391,7 +393,7 @@ app.post('/api/sync', requireAuth, async (req, res) => {
 
 initSchema()
   .then(() => {
-    app.listen(PORT, () => {
+    app.listen(PORT, '0.0.0.0', () => {
       console.log(`PennyWise MySQL API running on http://localhost:${PORT}`);
     });
   })
