@@ -48,16 +48,27 @@ const authLimiter = rateLimit({
   message: { error: 'Too many authentication attempts. Please try again in 15 minutes.' },
 });
 
-const pool = mysql.createPool({
-  host: process.env.DB_HOST || '127.0.0.1',
+const DB_NAME = process.env.DB_NAME || 'pennywise';
+const DB_HOST = process.env.DB_HOST || '127.0.0.1';
+const DB_SSL = process.env.DB_SSL === 'true';
+const isLocalDb = DB_HOST === '127.0.0.1' || DB_HOST === 'localhost' || DB_HOST === '::1';
+
+const dbBaseConfig = {
+  host: DB_HOST,
   port: Number(process.env.DB_PORT) || 3306,
   user: process.env.DB_USER || 'root',
   password: process.env.DB_PASSWORD || '',
-  database: process.env.DB_NAME || 'pennywise',
-  ssl: process.env.DB_SSL === 'true' ? { rejectUnauthorized: true } : undefined,
+  ssl: DB_SSL ? { rejectUnauthorized: true } : undefined,
+  // Required by MySQL 8+ caching_sha2_password on non-TLS local loopback connections
+  allowPublicKeyRetrieval: !DB_SSL && isLocalDb,
+  timezone: 'Z',
+};
+
+const pool = mysql.createPool({
+  ...dbBaseConfig,
+  database: DB_NAME,
   waitForConnections: true,
   connectionLimit: 10,
-  timezone: 'Z',
 });
 
 function toMysqlDateTime(isoStr) {
@@ -135,10 +146,26 @@ function mergeRecords(localArr, remoteRows, deletedIds) {
 }
 
 async function initSchema() {
+  // Ensure database exists first when user has global CREATE privilege (no-op if DB already exists / scoped user)
+  if (/^[a-zA-Z0-9_]+$/.test(DB_NAME)) {
+    let adminConn;
+    try {
+      adminConn = await mysql.createConnection(dbBaseConfig);
+      await adminConn.query(
+        `CREATE DATABASE IF NOT EXISTS \`${DB_NAME}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`
+      );
+    } catch (err) {
+      if (err.code !== 'ER_DBACCESS_DENIED_ERROR' && err.code !== 'ER_ACCESS_DENIED_ERROR') {
+        throw err;
+      }
+    } finally {
+      if (adminConn) await adminConn.end();
+    }
+  }
+
   const schemaPath = path.join(__dirname, 'schema.sql');
   if (!fs.existsSync(schemaPath)) return;
   const sql = fs.readFileSync(schemaPath, 'utf8');
-  // Split on semicolons outside comments
   const statements = sql
     .split(/;\s*(?:\r?\n|$)/)
     .map((s) => s.replace(/--.*$/gm, '').trim())
@@ -146,7 +173,7 @@ async function initSchema() {
   for (const stmt of statements) {
     await pool.query(stmt);
   }
-  console.log('MySQL schema verified.');
+  console.log(`MySQL schema verified (${DB_NAME}).`);
 }
 
 // --- Routes ---
