@@ -452,15 +452,6 @@
     $('layoutCardsBtn').classList.toggle('active', !isTable);
     $('layoutTableBtn').classList.toggle('active', isTable);
 
-    const apBanner = $('dashApprovalBanner');
-    if (apBanner) {
-      const count = (approvals || []).length;
-      apBanner.classList.toggle('hidden', count === 0);
-      if (count > 0) {
-        $('dashApprovalText').textContent = `${count} selective reminder${count === 1 ? '' : 's'} waiting for your permission before sending`;
-      }
-    }
-
     if (allMetrics.length === 0) {
       $('loansToolbar').classList.add('hidden');
       $('loansGrid').classList.add('hidden');
