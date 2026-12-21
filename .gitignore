@@ -1,0 +1,12 @@
+# Environment & secrets
+.env
+server/.env
+*.local
+
+# Dependencies
+node_modules/
+server/node_modules/
+
+# Logs
+*.log
+npm-debug.log*
