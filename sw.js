@@ -1,10 +1,12 @@
-const CACHE_NAME = 'pennywise-cache-v2';
+const CACHE_NAME = 'pennywise-cache-v3';
 const APP_ASSETS = [
   './',
   './index.html',
   './styles.css',
+  './js/config.js',
   './js/core.js',
   './js/charts.js',
+  './js/sync.js',
   './js/app.js',
   './manifest.json',
   './icon.svg',

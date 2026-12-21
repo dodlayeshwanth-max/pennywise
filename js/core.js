@@ -20,6 +20,7 @@
     reminderTone: 'friendly', // 'friendly' | 'polite' | 'formal'
     browserNotifications: false,
     loansLayout: 'cards', // 'cards' | 'table'
+    requireApproval: true,
     lastBackupAt: null,
     dismissedAlerts: {}, // { [alertKey]: 'YYYY-MM-DD' }
     security: {
@@ -271,16 +272,45 @@
     }
     const category = CATEGORIES.includes(raw.category) ? raw.category : 'Personal';
     const interestMode = raw.interestMode === 'flat' ? 'flat' : 'reducing';
+    const arSrc = raw.autoRemind && typeof raw.autoRemind === 'object' ? raw.autoRemind : {};
+    const channel = ['whatsapp', 'email', 'both'].includes(arSrc.channel) ? arSrc.channel : 'whatsapp';
     return {
       id: String(raw.id || uid('loan')),
       friendName,
       phone: String(raw.phone || '').trim().slice(0, 24),
+      email: String(raw.email || '').trim().slice(0, 120),
       principal,
       rate,
       startDate,
       interestMode,
       category,
       note: String(raw.note || '').trim().slice(0, 200),
+      autoRemind: {
+        enabled: Boolean(arSrc.enabled),
+        daysBefore: Math.min(14, Math.max(0, Math.round(arSrc.daysBefore !== undefined ? Number(arSrc.daysBefore) : 3))),
+        channel,
+        repeatDays: Math.min(30, Math.max(1, Math.round(arSrc.repeatDays !== undefined ? Number(arSrc.repeatDays) : 3))),
+      },
+      createdAt: raw.createdAt || new Date().toISOString(),
+      updatedAt: raw.updatedAt || raw.createdAt || new Date().toISOString(),
+    };
+  }
+
+  function normalizeReminder(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const loanId = String(raw.loanId || '').trim();
+    const action = ['sent', 'skipped', 'snoozed'].includes(raw.action) ? raw.action : 'sent';
+    const channel = ['whatsapp', 'email', 'sms', 'copy'].includes(raw.channel) ? raw.channel : 'whatsapp';
+    if (!loanId) return null;
+    return {
+      id: String(raw.id || uid('rem')),
+      loanId,
+      dueDate: String(raw.dueDate || ''),
+      action,
+      channel,
+      amount: round2(Number(raw.amount) || 0),
+      snoozeUntil: raw.snoozeUntil || null,
+      message: String(raw.message || '').slice(0, 800),
       createdAt: raw.createdAt || new Date().toISOString(),
       updatedAt: raw.updatedAt || raw.createdAt || new Date().toISOString(),
     };
@@ -340,24 +370,26 @@
   function loadData() {
     try {
       const raw = global.localStorage.getItem(STORAGE_KEY);
-      if (!raw) return { loans: [], payments: [] };
+      if (!raw) return { loans: [], payments: [], reminders: [] };
       const parsed = JSON.parse(raw);
       const loans = Array.isArray(parsed && parsed.loans) ? parsed.loans.map(normalizeLoan).filter(Boolean) : [];
       const payments = Array.isArray(parsed && parsed.payments) ? parsed.payments.map(normalizePayment).filter(Boolean) : [];
-      return { loans, payments };
+      const reminders = Array.isArray(parsed && parsed.reminders) ? parsed.reminders.map(normalizeReminder).filter(Boolean) : [];
+      return { loans, payments, reminders };
     } catch (err) {
       console.error('PennyWise: failed to load data:', err);
-      return { loans: [], payments: [], loadError: err.message };
+      return { loans: [], payments: [], reminders: [], loadError: err.message };
     }
   }
 
   function saveData(data) {
     try {
       const payload = {
-        schemaVersion: 2,
+        schemaVersion: 3,
         updatedAt: new Date().toISOString(),
-        loans: data.loans,
-        payments: data.payments,
+        loans: data.loans || [],
+        payments: data.payments || [],
+        reminders: data.reminders || [],
       };
       global.localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
       return true;
@@ -392,7 +424,13 @@
     try {
       global.localStorage.setItem(
         SNAPSHOT_KEY,
-        JSON.stringify({ savedAt: new Date().toISOString(), loans: data.loans, payments: data.payments, settings })
+        JSON.stringify({
+          savedAt: new Date().toISOString(),
+          loans: data.loans || [],
+          payments: data.payments || [],
+          reminders: data.reminders || [],
+          settings,
+        })
       );
       return true;
     } catch {
@@ -751,12 +789,101 @@
     };
   }
 
+  // --- Selective Permission-Based Reminder Approvals ---
+
+  /**
+   * Computes which opted-in loans currently need YOUR permission to send a reminder.
+   * Never sends anything automatically — always waits for explicit user approval.
+   */
+  function getPendingApprovals(allMetrics, reminders, todayISO) {
+    const today = todayISO || getTodayISO();
+    const list = [];
+    const logs = Array.isArray(reminders) ? reminders : [];
+
+    allMetrics.forEach((m) => {
+      if (m.isSettled) return;
+      const ar = m.loan.autoRemind;
+      if (!ar || !ar.enabled) return;
+      if (m.daysUntilDue === null) return;
+
+      const isDueWindow = m.daysUntilDue <= ar.daysBefore;
+      if (!isDueWindow) return;
+
+      const loanLogs = logs
+        .filter((r) => r.loanId === m.loan.id && r.dueDate === m.nextDueDate)
+        .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+
+      const latest = loanLogs[0] || null;
+      if (latest) {
+        if (latest.action === 'skipped') return;
+        if (latest.action === 'snoozed' && latest.snoozeUntil && latest.snoozeUntil > today) return;
+        if (latest.action === 'sent') {
+          const sentDate = (latest.createdAt || '').slice(0, 10);
+          const daysSince = sentDate ? diffDays(sentDate, today) : 0;
+          // For upcoming reminders, don't re-ask before the due date; for overdue, respect repeatDays
+          if (m.daysUntilDue > 0 || daysSince < (ar.repeatDays || 3)) return;
+        }
+      }
+
+      const amountDue = m.pendingInterest > EPS ? m.pendingInterest : m.monthlyInterest;
+      const reason = m.daysUntilDue < 0 ? 'overdue' : m.daysUntilDue === 0 ? 'due-today' : 'upcoming';
+
+      list.push({
+        loanId: m.loan.id,
+        metrics: m,
+        channel: ar.channel || 'whatsapp',
+        dueDate: m.nextDueDate,
+        daysUntilDue: m.daysUntilDue,
+        amountDue,
+        reason,
+        hasPhone: Boolean(m.loan.phone),
+        hasEmail: Boolean(m.loan.email),
+        lastSentAt: loanLogs.find((r) => r.action === 'sent')?.createdAt || null,
+        sortOrder: reason === 'overdue' ? 0 : reason === 'due-today' ? 1 : 2,
+      });
+    });
+
+    return list.sort((a, b) => a.sortOrder - b.sortOrder || a.daysUntilDue - b.daysUntilDue);
+  }
+
+  function buildReminderEmailSubject(metrics) {
+    const dueDateStr = metrics.nextDueDate ? formatDisplayDate(metrics.nextDueDate) : 'upcoming';
+    return metrics.status === 'overdue'
+      ? `Reminder: Pending monthly interest (${formatINR(metrics.pendingInterest)})`
+      : `Friendly reminder: Monthly interest due ${dueDateStr}`;
+  }
+
+  function buildEmailLink(email, subject, body) {
+    const to = encodeURIComponent(String(email || '').trim());
+    return `mailto:${to}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+  }
+
   // --- Notifications Generator ---
 
-  function generateNotifications(allMetrics, settings, todayISO) {
+  function generateNotifications(allMetrics, settings, todayISO, reminders) {
     const today = todayISO || getTodayISO();
     const dismissed = (settings && settings.dismissedAlerts) || {};
     const items = [];
+
+    // Surface selective approval requests FIRST so the user can approve/skip in 1 tap
+    const approvals = getPendingApprovals(allMetrics, reminders, today);
+    approvals.forEach((ap) => {
+      const m = ap.metrics;
+      const key = `approval:${m.loan.id}:${ap.dueDate}:${today}`;
+      const chLabel = ap.channel === 'both' ? 'WhatsApp / Email' : ap.channel === 'email' ? 'Email' : 'WhatsApp';
+      items.push({
+        key,
+        loanId: m.loan.id,
+        severity: ap.reason === 'overdue' ? 'danger' : 'warning',
+        isApproval: true,
+        approval: ap,
+        title: `Permission needed: Remind ${m.loan.friendName}?`,
+        body: `${formatINR(ap.amountDue)} (${ap.reason === 'overdue' ? `${pluralDays(ap.daysUntilDue)} overdue` : ap.reason === 'due-today' ? 'due today' : `due in ${pluralDays(ap.daysUntilDue)}`}) · Ready for ${chLabel}`,
+        date: ap.dueDate,
+        read: dismissed[key] === today,
+        sortOrder: -1,
+      });
+    });
 
     allMetrics.forEach((m) => {
       if (m.isSettled) return;
@@ -1059,6 +1186,7 @@
     normalizePhoneForLink,
     normalizeLoan,
     normalizePayment,
+    normalizeReminder,
     normalizeSettings,
     loadData,
     saveData,
@@ -1070,6 +1198,9 @@
     getStorageStats,
     computeLoanMetrics,
     computePortfolioStats,
+    getPendingApprovals,
+    buildReminderEmailSubject,
+    buildEmailLink,
     generateNotifications,
     buildReminderMessage,
     buildReceiptText,

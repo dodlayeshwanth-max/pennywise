@@ -20,6 +20,47 @@
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
+  <!-- EMAIL LOGIN / CLOUD SYNC OVERLAY -->
+  <div class="auth-overlay hidden" id="authOverlay" role="dialog" aria-modal="true" aria-labelledby="authTitle">
+    <div class="auth-card">
+      <div class="auth-brand">
+        <div class="brand-mark brand-mark-lg" aria-hidden="true">₹</div>
+        <h2 id="authTitle">PennyWise Cloud</h2>
+        <p class="lock-subtitle" id="authSubtitle">Sign in with your email to sync phone &amp; laptop in real time</p>
+      </div>
+
+      <div class="segmented-control" role="tablist" aria-label="Authentication mode" style="margin-bottom:14px;">
+        <button type="button" class="seg-btn active" id="authTabSignIn" data-auth-tab="signin">Sign In</button>
+        <button type="button" class="seg-btn" id="authTabSignUp" data-auth-tab="signup">Create Account</button>
+      </div>
+
+      <form id="authForm" class="auth-form" novalidate>
+        <div class="form-group">
+          <label for="authEmailInput">Email Address</label>
+          <input type="email" id="authEmailInput" placeholder="you@example.com" autocomplete="email" required />
+        </div>
+        <div class="form-group" id="authPasswordGroup">
+          <label for="authPasswordInput">Password</label>
+          <input type="password" id="authPasswordInput" placeholder="Min. 6 characters" autocomplete="current-password" minlength="6" required />
+        </div>
+        <p class="field-error" id="authError"></p>
+        <p class="auth-success hidden" id="authSuccess"></p>
+        <button type="submit" class="btn btn-primary btn-block" id="authSubmitBtn">Sign In</button>
+      </form>
+
+      <div class="auth-links">
+        <button type="button" class="link-btn" id="authForgotBtn">Forgot password?</button>
+        <button type="button" class="link-btn" id="authLocalBtn">Continue in Local Mode</button>
+      </div>
+
+      <div class="auth-setup-note hidden" id="authSetupNote">
+        <strong>Cloud sync not connected yet.</strong> Add your free Supabase Project URL &amp; Anon Key in
+        <button type="button" class="link-btn" id="authOpenSettingsBtn">Settings → Cloud Sync</button>
+        to activate email login &amp; live phone↔laptop sync.
+      </div>
+    </div>
+  </div>
+
   <!-- PIN LOCK SCREEN OVERLAY -->
   <div class="lock-overlay hidden" id="lockOverlay" role="dialog" aria-modal="true" aria-labelledby="lockTitle">
     <div class="lock-card">
@@ -73,6 +114,11 @@
           <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"></path><path d="M3 3v5h5"></path><path d="M12 7v5l4 2"></path></svg>
           <span>Payments</span>
         </button>
+        <button type="button" class="nav-item" data-nav="automations">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"></path></svg>
+          <span>Automations</span>
+          <span class="nav-badge nav-badge-warn hidden" id="sideApprovalsBadge">0</span>
+        </button>
         <button type="button" class="nav-item" data-nav="analytics">
           <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="20" x2="18" y2="10"></line><line x1="12" y1="20" x2="12" y2="4"></line><line x1="6" y1="20" x2="6" y2="14"></line></svg>
           <span>Analytics</span>
@@ -121,6 +167,10 @@
           </div>
 
           <div class="topbar-actions">
+            <button type="button" class="sync-pill" id="syncStatusBtn" title="Account &amp; Sync status">
+              <span class="sync-dot" id="syncDot"></span>
+              <span class="sync-text" id="syncStatusText">Local</span>
+            </button>
             <button type="button" class="btn btn-icon btn-ghost hidden" id="headerLockBtn" aria-label="Lock app" title="Lock App">
               <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg>
             </button>
@@ -204,6 +254,15 @@
               <span id="dashAlertText"></span>
             </div>
             <button type="button" class="alert-strip-btn" id="dashAlertBtn">Review</button>
+          </div>
+
+          <!-- Pending Permission-Based Reminder Approvals Strip -->
+          <div class="approval-banner hidden" id="dashApprovalBanner" role="status">
+            <div class="alert-strip-content">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"></path></svg>
+              <span id="dashApprovalText"></span>
+            </div>
+            <button type="button" class="alert-strip-btn" data-nav="automations">Approve</button>
           </div>
 
           <!-- Empty State (no loans yet) -->
@@ -412,6 +471,55 @@
             <h3>No payments found</h3>
             <p>Record an interest payment or principal repayment from any loan card to see it logged here.</p>
           </div>
+        </section>
+
+        <!-- VIEW 3B: AUTOMATIONS (Selective Permission-Based Reminders) -->
+        <section class="view-panel hidden" id="view-automations" aria-label="Reminder automations">
+          <div class="auto-hero">
+            <div>
+              <h2 class="section-heading">Selective Reminder Automations</h2>
+              <p class="section-sub">Choose specific friends to track. PennyWise <strong>always asks your permission</strong> before opening WhatsApp or Email—nothing is ever sent automatically.</p>
+            </div>
+            <div class="auto-hero-stats">
+              <div class="auto-stat-pill"><strong class="tabular" id="autoOptedCount">0</strong><span>Selected</span></div>
+              <div class="auto-stat-pill auto-stat-warn"><strong class="tabular" id="autoPendingCount">0</strong><span>Need Approval</span></div>
+            </div>
+          </div>
+
+          <!-- Pending Approvals Queue -->
+          <article class="panel" style="margin-bottom:16px;">
+            <div class="panel-header">
+              <div>
+                <h3 class="panel-title">Waiting for Your Permission</h3>
+                <p class="panel-sub">Approve to send via WhatsApp / Email, snooze for tomorrow, or skip this cycle</p>
+              </div>
+              <button type="button" class="btn btn-secondary btn-sm hidden" id="autoSnoozeAllBtn">Snooze All (1d)</button>
+            </div>
+            <div class="panel-body" id="autoApprovalsList"></div>
+          </article>
+
+          <!-- Selective Friends Toggle List -->
+          <article class="panel" style="margin-bottom:16px;">
+            <div class="panel-header">
+              <div>
+                <h3 class="panel-title">Selective Friends List</h3>
+                <p class="panel-sub">Turn reminders ON only for the specific people you want to remind</p>
+              </div>
+            </div>
+            <div class="panel-body list-flush" id="autoFriendsList"></div>
+          </article>
+
+          <!-- Reminder Approval History Log -->
+          <article class="panel">
+            <div class="panel-header">
+              <div>
+                <h3 class="panel-title">Reminder Approval Log</h3>
+                <p class="panel-sub">History of every approved, snoozed, and skipped reminder</p>
+              </div>
+              <button type="button" class="btn btn-ghost btn-sm text-danger hidden" id="autoClearLogBtn">Clear Log</button>
+            </div>
+            <div class="panel-body list-flush" id="autoLogList"></div>
+          </article>
         </section>
 
         <!-- VIEW 4: ANALYTICS -->
@@ -629,6 +737,60 @@
         <!-- VIEW 6: SETTINGS -->
         <section class="view-panel hidden" id="view-settings" aria-label="Application settings">
           <div class="settings-grid">
+            <!-- Account & Cloud Sync (Email Login + Phone <-> Laptop Sync) -->
+            <article class="panel settings-span-wide" id="cloudSyncCard">
+              <div class="panel-header">
+                <div>
+                  <h2 class="panel-title">Account &amp; Cloud Sync (Email Login)</h2>
+                  <p class="panel-sub">Automatically sync loans, payments &amp; reminders between your phone and laptop</p>
+                </div>
+                <span class="status-badge badge-settled" id="cloudStatusBadge">Local only</span>
+              </div>
+              <div class="panel-body">
+                <!-- Signed-in state -->
+                <div class="cloud-account-row hidden" id="cloudSignedInBox">
+                  <div>
+                    <strong id="cloudUserEmail">user@example.com</strong>
+                    <div class="text-muted" style="font-size:0.78rem;" id="cloudLastSyncText">Synced just now</div>
+                  </div>
+                  <div class="security-btn-row">
+                    <button type="button" class="btn btn-primary btn-sm" id="cloudSyncNowBtn">Sync Now</button>
+                    <button type="button" class="btn btn-ghost btn-sm text-danger" id="cloudSignOutBtn">Sign Out</button>
+                  </div>
+                </div>
+
+                <!-- Signed-out / ready state -->
+                <div class="cloud-account-row" id="cloudSignedOutBox">
+                  <div>
+                    <strong id="cloudOutHeading">Sign in to enable live sync</strong>
+                    <div class="text-muted" style="font-size:0.78rem;" id="cloudOutSub">Changes sync instantly across your laptop and phone via Supabase Auth &amp; Postgres RLS.</div>
+                  </div>
+                  <button type="button" class="btn btn-primary btn-sm" id="openAuthModalBtn">Sign In / Sign Up</button>
+                </div>
+
+                <details class="cloud-config-details" id="cloudConfigDetails">
+                  <summary>Supabase Connection Setup (free tier)</summary>
+                  <form class="cloud-config-form" id="cloudConfigForm">
+                    <p class="help-note">Paste your free Supabase <strong>Project URL</strong> and public <strong>anon / publishable key</strong> (never use a <code>service_role</code> key). Run <code>supabase/schema.sql</code> once in Supabase SQL Editor.</p>
+                    <div class="form-row">
+                      <div class="form-group">
+                        <label for="cfgSupabaseUrl">Project URL</label>
+                        <input type="url" id="cfgSupabaseUrl" placeholder="https://xyzcompany.supabase.co" />
+                      </div>
+                      <div class="form-group">
+                        <label for="cfgSupabaseKey">Anon / Publishable Key</label>
+                        <input type="password" id="cfgSupabaseKey" placeholder="eyJhbGciOi..." autocomplete="off" />
+                      </div>
+                    </div>
+                    <div class="security-btn-row">
+                      <button type="submit" class="btn btn-secondary btn-sm">Save Connection</button>
+                      <button type="button" class="btn btn-ghost btn-sm text-danger" id="cfgClearSupabaseBtn">Disconnect</button>
+                    </div>
+                  </form>
+                </details>
+              </div>
+            </article>
+
             <!-- Profile & Reminder Identity -->
             <article class="panel">
               <div class="panel-header">
@@ -823,6 +985,10 @@
         </button>
       </div>
       <div class="modal-body more-menu">
+        <button type="button" class="more-menu-item" data-nav="automations" data-close-modal="moreSheet">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"></path></svg>
+          <div><strong>Reminder Automations</strong><span>Selective WhatsApp &amp; Email approvals</span></div>
+        </button>
         <button type="button" class="more-menu-item" data-nav="reports" data-close-modal="moreSheet">
           <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline></svg>
           <div><strong>Reports &amp; Statements</strong><span>CSV exports &amp; printable PDF statements</span></div>
@@ -857,9 +1023,13 @@
             <p class="field-error" id="friendNameError"></p>
           </div>
           <div class="form-group">
-            <label for="friendPhoneInput">Phone <span class="opt">(for reminders)</span></label>
+            <label for="friendPhoneInput">WhatsApp / Phone <span class="opt">(optional)</span></label>
             <input type="tel" id="friendPhoneInput" placeholder="e.g. 9876543210" maxlength="20" inputmode="tel" />
           </div>
+        </div>
+        <div class="form-group">
+          <label for="friendEmailInput">Friend's Email <span class="opt">(optional, for email reminders)</span></label>
+          <input type="email" id="friendEmailInput" placeholder="e.g. rohan@example.com" maxlength="120" inputmode="email" />
         </div>
         <div class="form-row">
           <div class="form-group">
@@ -894,6 +1064,31 @@
         <div class="form-group">
           <label for="loanNoteInput">Note <span class="opt">(optional)</span></label>
           <input type="text" id="loanNoteInput" placeholder="e.g. UPI transfer, wedding advance" maxlength="200" />
+        </div>
+
+        <!-- Selective Reminder Automation Box -->
+        <div class="auto-remind-box">
+          <label class="switch-row" style="border:0;background:transparent;padding:0;">
+            <span>
+              <strong>Ask me before reminding this friend</strong>
+              <small>Adds them to your Automations approval queue when due</small>
+            </span>
+            <input type="checkbox" id="autoRemindEnabledInput" />
+          </label>
+          <div class="form-row hidden" id="autoRemindOptionsRow" style="margin-top:10px;">
+            <div class="form-group">
+              <label for="autoRemindChannelInput">Channel</label>
+              <select id="autoRemindChannelInput">
+                <option value="whatsapp">WhatsApp</option>
+                <option value="email">Email</option>
+                <option value="both">WhatsApp &amp; Email</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label for="autoRemindDaysInput">Notify Me (days before due)</label>
+              <input type="number" id="autoRemindDaysInput" min="0" max="14" step="1" value="3" />
+            </div>
+          </div>
         </div>
 
         <div class="preview-box">
@@ -1041,7 +1236,8 @@
         <p class="help-note" id="reminderPhoneHint"></p>
       </div>
       <div class="modal-footer modal-footer-wrap">
-        <button type="button" class="btn btn-secondary btn-sm" id="remCopyBtn">Copy Message</button>
+        <button type="button" class="btn btn-secondary btn-sm" id="remCopyBtn">Copy</button>
+        <a class="btn btn-secondary btn-sm" id="remEmailLink" href="#">Email</a>
         <a class="btn btn-secondary btn-sm" id="remSmsLink" href="#">SMS</a>
         <a class="btn btn-primary btn-sm" id="remWhatsAppLink" target="_blank" rel="noopener noreferrer" href="#">WhatsApp</a>
       </div>
@@ -1134,8 +1330,11 @@
   <!-- TOAST CONTAINER -->
   <div class="toast-container" id="toastContainer" aria-live="polite" aria-atomic="true"></div>
 
+  <script src="js/config.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2" defer></script>
   <script src="js/core.js"></script>
   <script src="js/charts.js"></script>
+  <script src="js/sync.js"></script>
   <script src="js/app.js"></script>
   <script>
     if (

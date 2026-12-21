@@ -4,19 +4,23 @@
 
   const C = window.PW.core;
   const CH = window.PW.charts;
+  const SYNC = window.PW.sync;
   const EPS = C.EPS;
 
   const VIEW_TITLES = {
     dashboard: 'Dashboard',
     loans: 'Loans',
     history: 'Payments',
+    automations: 'Automations',
     analytics: 'Analytics',
     reports: 'Reports',
     settings: 'Settings',
   };
 
-  let data = { loans: [], payments: [] };
+  let data = { loans: [], payments: [], reminders: [] };
   let settings = C.normalizeSettings(null);
+  let syncState = { status: 'unconfigured', message: 'Local', lastSyncAt: null, user: null };
+  let syncTimer = null;
 
   let ui = {
     activeView: 'dashboard',
@@ -34,6 +38,7 @@
     detailsLoanId: null,
     reminderLoanId: null,
     reminderTone: 'friendly',
+    authMode: 'signin', // 'signin' | 'signup' | 'forgot'
     pendingImport: null,
     confirmCallback: null,
     backupBannerDismissed: false,
@@ -61,14 +66,81 @@
     return C.formatINR(amount, allowCompact && settings.compactNumbers ? { compact: true } : null);
   }
 
-  function persistData() {
+  function persistData(deleteInfo) {
     if (!C.saveData(data)) {
       showToast('Could not save data (browser storage may be full).', 'error');
+      return;
+    }
+    if (SYNC) {
+      SYNC.markDirty(deleteInfo);
+      scheduleCloudSync();
     }
   }
 
   function persistSettings() {
     C.saveSettings(settings);
+    if (SYNC) {
+      SYNC.markDirty();
+      scheduleCloudSync();
+    }
+  }
+
+  function scheduleCloudSync() {
+    if (!SYNC || !SYNC.getCurrentUser()) return;
+    if (syncTimer) clearTimeout(syncTimer);
+    syncTimer = setTimeout(() => runCloudSync(false), 650);
+  }
+
+  async function runCloudSync(showFeedback) {
+    if (!SYNC || !SYNC.getCurrentUser()) return;
+    const res = await SYNC.syncAll(data, settings);
+    if (res.ok && res.data) {
+      data = {
+        loans: res.data.loans.map(C.normalizeLoan).filter(Boolean),
+        payments: res.data.payments.map(C.normalizePayment).filter(Boolean),
+        reminders: res.data.reminders.map(C.normalizeReminder).filter(Boolean),
+      };
+      C.saveData(data);
+      if (res.settings) {
+        settings = C.normalizeSettings(res.settings);
+        C.saveSettings(settings);
+      }
+      render();
+      if (showFeedback) showToast('All devices synced!', 'success');
+    } else if (showFeedback && res.error) {
+      showToast(`Sync failed: ${res.error}`, 'error');
+    }
+  }
+
+  function updateSyncPillUI() {
+    const pill = $('syncStatusBtn');
+    const txt = $('syncStatusText');
+    if (!pill || !txt) return;
+    pill.classList.remove('is-synced', 'is-syncing', 'is-error', 'is-signed-out');
+    switch (syncState.status) {
+      case 'synced':
+        pill.classList.add('is-synced');
+        txt.textContent = 'Synced';
+        break;
+      case 'syncing':
+        pill.classList.add('is-syncing');
+        txt.textContent = 'Syncing…';
+        break;
+      case 'error':
+        pill.classList.add('is-error');
+        txt.textContent = 'Sync err';
+        break;
+      case 'offline':
+        txt.textContent = 'Offline';
+        break;
+      case 'signed-out':
+        pill.classList.add('is-signed-out');
+        txt.textContent = 'Sign in';
+        break;
+      default:
+        txt.textContent = 'Local';
+        break;
+    }
   }
 
   function getMetricsList() {
@@ -113,13 +185,20 @@
     const allMetrics = getMetricsList();
     const stats = C.computePortfolioStats(allMetrics, data.payments, todayISO, ui.analyticsMonths);
     const dashStats = ui.analyticsMonths === 6 ? stats : C.computePortfolioStats(allMetrics, data.payments, todayISO, 6);
-    const notifs = C.generateNotifications(allMetrics, settings, todayISO);
+    const notifs = C.generateNotifications(allMetrics, settings, todayISO, data.reminders);
+    const approvals = C.getPendingApprovals(allMetrics, data.reminders, todayISO);
     const unreadNotifs = notifs.filter((n) => !n.read).length;
 
     // Header & Nav state
     $('pageTitle').textContent = VIEW_TITLES[ui.activeView] || 'Dashboard';
     $('todayLabel').textContent = C.formatTodayWeekday();
     $('sideLoansBadge').textContent = stats.activeCount;
+    const apBadge = $('sideApprovalsBadge');
+    if (apBadge) {
+      apBadge.textContent = approvals.length;
+      apBadge.classList.toggle('hidden', approvals.length === 0);
+    }
+    updateSyncPillUI();
 
     $('sideCollectionRate').textContent = `${Math.round(stats.interestCollectionRate)}%`;
     $('sideCollectionBar').style.width = `${stats.interestCollectionRate}%`;
@@ -145,7 +224,7 @@
     });
     const moreBtn = $('mobileMoreBtn');
     if (moreBtn) {
-      moreBtn.classList.toggle('active', ui.activeView === 'reports' || ui.activeView === 'settings');
+      moreBtn.classList.toggle('active', ui.activeView === 'automations' || ui.activeView === 'reports' || ui.activeView === 'settings');
     }
 
     // View visibility
@@ -166,9 +245,10 @@
     }
 
     // Render active view
-    if (ui.activeView === 'dashboard') renderDashboard(allMetrics, dashStats);
+    if (ui.activeView === 'dashboard') renderDashboard(allMetrics, dashStats, approvals);
     else if (ui.activeView === 'loans') renderLoans(allMetrics);
     else if (ui.activeView === 'history') renderHistory();
+    else if (ui.activeView === 'automations') renderAutomations(allMetrics, approvals);
     else if (ui.activeView === 'analytics') renderAnalytics(allMetrics, stats);
     else if (ui.activeView === 'reports') renderReports(allMetrics);
     else if (ui.activeView === 'settings') renderSettings();
@@ -184,7 +264,7 @@
 
   // --- VIEW 1: DASHBOARD ---
 
-  function renderDashboard(allMetrics, stats) {
+  function renderDashboard(allMetrics, stats, approvals) {
     $('kpiActivePrincipal').textContent = fmtMoney(stats.activePrincipal, true);
     $('kpiActivePrincipalMeta').textContent =
       stats.activeCount === 0
@@ -223,6 +303,15 @@
       $('dashAlertBtn').dataset.targetFilter = stats.overdueCount > 0 ? 'overdue' : 'due-soon';
     } else {
       strip.classList.add('hidden');
+    }
+
+    const apBanner = $('dashApprovalBanner');
+    if (apBanner) {
+      const count = (approvals || []).length;
+      apBanner.classList.toggle('hidden', count === 0);
+      if (count > 0) {
+        $('dashApprovalText').textContent = `${count} selective reminder${count === 1 ? '' : 's'} waiting for your permission before sending`;
+      }
     }
 
     if (allMetrics.length === 0) {
@@ -362,6 +451,15 @@
     const isTable = settings.loansLayout === 'table';
     $('layoutCardsBtn').classList.toggle('active', !isTable);
     $('layoutTableBtn').classList.toggle('active', isTable);
+
+    const apBanner = $('dashApprovalBanner');
+    if (apBanner) {
+      const count = (approvals || []).length;
+      apBanner.classList.toggle('hidden', count === 0);
+      if (count > 0) {
+        $('dashApprovalText').textContent = `${count} selective reminder${count === 1 ? '' : 's'} waiting for your permission before sending`;
+      }
+    }
 
     if (allMetrics.length === 0) {
       $('loansToolbar').classList.add('hidden');
@@ -656,6 +754,173 @@
       .join('');
   }
 
+  // --- VIEW 3B: AUTOMATIONS (Selective Permission-Based Reminders) ---
+
+  function renderAutomations(allMetrics, approvals) {
+    const active = allMetrics.filter((m) => !m.isSettled);
+    const optedIn = active.filter((m) => m.loan.autoRemind && m.loan.autoRemind.enabled);
+
+    $('autoOptedCount').textContent = optedIn.length;
+    $('autoPendingCount').textContent = approvals.length;
+    $('autoSnoozeAllBtn').classList.toggle('hidden', approvals.length < 2);
+
+    // 1. Pending Approval Queue
+    if (approvals.length === 0) {
+      $('autoApprovalsList').innerHTML = `<div class="feed-empty">${
+        optedIn.length === 0
+          ? 'Turn on reminders below for the specific friends you want PennyWise to track.'
+          : 'All clear — no selected friends need a reminder right now.'
+      }</div>`;
+    } else {
+      $('autoApprovalsList').innerHTML = approvals
+        .map((ap) => {
+          const m = ap.metrics;
+          const loan = m.loan;
+          const dueLabel =
+            ap.reason === 'overdue'
+              ? `${C.pluralDays(ap.daysUntilDue)} overdue`
+              : ap.reason === 'due-today'
+                ? 'Due today'
+                : `Due in ${C.pluralDays(ap.daysUntilDue)}`;
+          const showWa = ap.channel === 'whatsapp' || ap.channel === 'both';
+          const showEmail = ap.channel === 'email' || ap.channel === 'both';
+          return `
+            <div class="approval-card ${ap.reason === 'overdue' ? 'is-overdue' : 'is-upcoming'}">
+              <div class="approval-top">
+                <div>
+                  <strong>${C.escapeHtml(loan.friendName)} · ${C.formatINR(ap.amountDue)}</strong>
+                  <div class="text-muted" style="font-size:0.78rem;">
+                    ${C.escapeHtml(dueLabel)} (${C.formatDisplayDate(ap.dueDate)}) · Preferred: ${C.escapeHtml(ap.channel === 'both' ? 'WhatsApp & Email' : ap.channel)}
+                    ${loan.phone ? ` · ${C.escapeHtml(loan.phone)}` : ''}${loan.email ? ` · ${C.escapeHtml(loan.email)}` : ''}
+                  </div>
+                </div>
+                <span class="status-badge ${ap.reason === 'overdue' ? 'badge-overdue' : 'badge-due-soon'}">${C.escapeHtml(dueLabel)}</span>
+              </div>
+              <div class="approval-actions">
+                ${showWa ? `<button type="button" class="btn btn-primary btn-sm" data-approve-send="whatsapp" data-id="${C.escapeHtml(loan.id)}">Approve &amp; Send WhatsApp</button>` : ''}
+                ${showEmail ? `<button type="button" class="btn ${showWa ? 'btn-secondary' : 'btn-primary'} btn-sm" data-approve-send="email" data-id="${C.escapeHtml(loan.id)}">Approve &amp; Send Email</button>` : ''}
+                <button type="button" class="btn btn-secondary btn-sm" data-approve-action="snooze" data-id="${C.escapeHtml(loan.id)}">Snooze 1d</button>
+                <button type="button" class="btn btn-ghost btn-sm" data-approve-action="skip" data-id="${C.escapeHtml(loan.id)}">Skip</button>
+              </div>
+            </div>
+          `;
+        })
+        .join('');
+    }
+
+    // 2. Selective Friends Manager
+    if (active.length === 0) {
+      $('autoFriendsList').innerHTML = '<div class="feed-empty">Add an active loan to enable selective reminders.</div>';
+    } else {
+      $('autoFriendsList').innerHTML = active
+        .map((m) => {
+          const l = m.loan;
+          const ar = l.autoRemind || { enabled: false, channel: 'whatsapp', daysBefore: 3, repeatDays: 3 };
+          const pal = C.getAvatarPalette(l.friendName);
+          return `
+            <div class="auto-friend-row">
+              <div class="auto-friend-main">
+                <div class="friend-info">
+                  <div class="avatar avatar-sm" style="background:${pal.bg};color:${pal.fg}">${C.escapeHtml(C.getInitials(l.friendName))}</div>
+                  <div class="friend-meta">
+                    <div class="feed-title">${C.escapeHtml(l.friendName)}</div>
+                    <div class="feed-sub">${C.formatINR(m.monthlyInterest)}/mo · ${l.phone || l.email ? C.escapeHtml([l.phone, l.email].filter(Boolean).join(' · ')) : 'No phone/email saved'}</div>
+                  </div>
+                </div>
+                <label class="toggle-switch" title="Ask me before reminding ${C.escapeHtml(l.friendName)}">
+                  <input type="checkbox" data-auto-toggle="${C.escapeHtml(l.id)}" ${ar.enabled ? 'checked' : ''} />
+                  <span class="toggle-slider"></span>
+                </label>
+              </div>
+              ${
+                ar.enabled
+                  ? `<div class="auto-friend-controls">
+                      <select data-auto-field="channel" data-id="${C.escapeHtml(l.id)}" aria-label="Channel">
+                        <option value="whatsapp" ${ar.channel === 'whatsapp' ? 'selected' : ''}>WhatsApp</option>
+                        <option value="email" ${ar.channel === 'email' ? 'selected' : ''}>Email</option>
+                        <option value="both" ${ar.channel === 'both' ? 'selected' : ''}>WhatsApp &amp; Email</option>
+                      </select>
+                      <span class="auto-days-wrap">Notify <input type="number" min="0" max="14" value="${ar.daysBefore}" data-auto-field="daysBefore" data-id="${C.escapeHtml(l.id)}" />d before</span>
+                      <span class="auto-days-wrap">Repeat <input type="number" min="1" max="30" value="${ar.repeatDays}" data-auto-field="repeatDays" data-id="${C.escapeHtml(l.id)}" />d if overdue</span>
+                    </div>`
+                  : ''
+              }
+            </div>
+          `;
+        })
+        .join('');
+    }
+
+    // 3. Reminder Approval Log
+    const logs = (data.reminders || []).slice().sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || '')).slice(0, 25);
+    $('autoClearLogBtn').classList.toggle('hidden', logs.length === 0);
+    const loanMap = new Map(data.loans.map((l) => [l.id, l]));
+    $('autoLogList').innerHTML =
+      logs.length === 0
+        ? '<div class="feed-empty">No reminders approved, snoozed, or skipped yet.</div>'
+        : logs
+            .map((r) => {
+              const name = loanMap.get(r.loanId)?.friendName || 'Deleted loan';
+              const badgeCls = r.action === 'sent' ? 'badge-on-track' : r.action === 'snoozed' ? 'badge-due-soon' : 'badge-settled';
+              const label = r.action === 'sent' ? `Sent · ${r.channel}` : r.action === 'snoozed' ? `Snoozed until ${C.formatShortDate(r.snoozeUntil)}` : 'Skipped';
+              return `
+                <div class="feed-row">
+                  <div class="feed-meta">
+                    <div class="feed-title">${C.escapeHtml(name)} ${r.amount ? `· ${C.formatINR(r.amount)}` : ''}</div>
+                    <div class="feed-sub">${C.formatDisplayDate((r.createdAt || '').slice(0, 10))} · Cycle due ${C.formatDisplayDate(r.dueDate)}</div>
+                  </div>
+                  <span class="status-badge ${badgeCls}">${C.escapeHtml(label)}</span>
+                </div>
+              `;
+            })
+            .join('');
+  }
+
+  function recordReminderDecision(loanId, action, channel, extra) {
+    const loan = data.loans.find((l) => l.id === loanId);
+    if (!loan) return null;
+    const m = C.computeLoanMetrics(loan, data.payments, C.getTodayISO(), settings.dueSoonDays);
+    const now = new Date().toISOString();
+    const entry = {
+      id: C.uid('rem'),
+      loanId,
+      dueDate: m.nextDueDate || C.getTodayISO(),
+      action,
+      channel: channel || 'whatsapp',
+      amount: m.pendingInterest > EPS ? m.pendingInterest : m.monthlyInterest,
+      snoozeUntil: action === 'snoozed' ? C.addDaysISO(C.getTodayISO(), (extra && extra.days) || 1) : null,
+      message: (extra && extra.message) || '',
+      createdAt: now,
+      updatedAt: now,
+    };
+    data.reminders = data.reminders || [];
+    data.reminders.unshift(entry);
+    persistData();
+    return { entry, metrics: m, loan };
+  }
+
+  function approveAndSendReminder(loanId, channel) {
+    const loan = data.loans.find((l) => l.id === loanId);
+    if (!loan) return;
+    const m = C.computeLoanMetrics(loan, data.payments, C.getTodayISO(), settings.dueSoonDays);
+    const msg = C.buildReminderMessage(m, settings, settings.reminderTone);
+
+    recordReminderDecision(loanId, 'sent', channel, { message: msg });
+
+    if (channel === 'email') {
+      const subj = C.buildReminderEmailSubject(m);
+      const url = C.buildEmailLink(loan.email, subj, msg);
+      window.location.href = url;
+      showToast(`Opened Email draft for ${loan.friendName}.`, 'success');
+    } else {
+      const phone = C.normalizePhoneForLink(loan.phone);
+      const url = phone ? `https://wa.me/${phone}?text=${encodeURIComponent(msg)}` : `https://wa.me/?text=${encodeURIComponent(msg)}`;
+      window.open(url, '_blank', 'noopener,noreferrer');
+      showToast(`Approved & opened WhatsApp for ${loan.friendName}.`, 'success');
+    }
+    render();
+  }
+
   // --- VIEW 4: ANALYTICS ---
 
   function renderAnalytics(allMetrics, stats) {
@@ -898,6 +1163,34 @@
   // --- VIEW 6: SETTINGS ---
 
   function renderSettings() {
+    // Cloud Sync & Account card
+    const user = SYNC ? SYNC.getCurrentUser() : null;
+    const cfg = SYNC ? SYNC.getConfig() : { url: '', anonKey: '' };
+    $('cfgSupabaseUrl').value = cfg.url || '';
+    $('cfgSupabaseKey').value = cfg.anonKey || '';
+
+    const cloudBadge = $('cloudStatusBadge');
+    $('cloudSignedInBox').classList.toggle('hidden', !user);
+    $('cloudSignedOutBox').classList.toggle('hidden', Boolean(user));
+
+    if (user) {
+      cloudBadge.textContent = syncState.status === 'syncing' ? 'Syncing…' : syncState.status === 'error' ? 'Error' : 'Synced';
+      cloudBadge.className = `status-badge ${syncState.status === 'error' ? 'badge-overdue' : 'badge-on-track'}`;
+      $('cloudUserEmail').textContent = user.email;
+      const last = SYNC.getLastSyncAt();
+      $('cloudLastSyncText').textContent = last ? `Last synced: ${new Date(last).toLocaleString('en-IN')}` : 'Ready to sync';
+    } else if (SYNC && SYNC.isConfigured()) {
+      cloudBadge.textContent = 'Signed out';
+      cloudBadge.className = 'status-badge badge-due-soon';
+      $('cloudOutHeading').textContent = 'Sign in with your email to sync';
+      $('cloudOutSub').textContent = 'Supabase is connected — sign in or create your account to sync laptop & phone.';
+    } else {
+      cloudBadge.textContent = 'Local only';
+      cloudBadge.className = 'status-badge badge-settled';
+      $('cloudOutHeading').textContent = 'Connect free Supabase for live sync';
+      $('cloudOutSub').textContent = 'Add your Project URL & Anon Key below to enable real Email Login and phone↔laptop sync.';
+    }
+
     $('setLenderName').value = settings.lenderName;
     $('setUpiId').value = settings.upiId;
     $('setReminderTone').value = settings.reminderTone;
@@ -943,7 +1236,7 @@
   // --- Notifications Drawer ---
 
   function renderNotificationsDrawer(notifsOverride) {
-    const notifs = notifsOverride || C.generateNotifications(getMetricsList(), settings, C.getTodayISO());
+    const notifs = notifsOverride || C.generateNotifications(getMetricsList(), settings, C.getTodayISO(), data.reminders);
     const unread = notifs.filter((n) => !n.read).length;
     $('notifSub').textContent = unread > 0 ? `${unread} unread alert${unread === 1 ? '' : 's'}` : 'All caught up';
 
@@ -951,20 +1244,35 @@
       notifs.length === 0
         ? '<div class="empty-state empty-state-compact"><h3>All clear</h3><p>No overdue loans, upcoming dues, or reminders right now.</p></div>'
         : notifs
-            .map(
-              (n) => `
-              <div class="notif-item sev-${n.severity} ${n.read ? 'is-read' : ''}">
-                <strong>${C.escapeHtml(n.title)}</strong>
-                <p>${C.escapeHtml(n.body)}</p>
-                <div class="notif-actions">
-                  ${n.loanId ? `<button type="button" class="btn btn-primary btn-sm" data-action="record" data-id="${C.escapeHtml(n.loanId)}" data-close-modal="notifDrawer">Record Pay</button>` : ''}
-                  ${n.loanId ? `<button type="button" class="btn btn-secondary btn-sm" data-action="remind" data-id="${C.escapeHtml(n.loanId)}" data-close-modal="notifDrawer">Remind</button>` : ''}
-                  ${!n.loanId ? `<button type="button" class="btn btn-primary btn-sm" id="notifExportBtn">Export Backup</button>` : ''}
-                  ${!n.read ? `<button type="button" class="btn btn-ghost btn-sm" data-dismiss-alert="${C.escapeHtml(n.key)}">Dismiss</button>` : ''}
+            .map((n) => {
+              if (n.isApproval && n.approval) {
+                const ap = n.approval;
+                const ch = ap.channel === 'email' ? 'email' : 'whatsapp';
+                return `
+                  <div class="notif-item sev-${n.severity} ${n.read ? 'is-read' : ''}">
+                    <strong>${C.escapeHtml(n.title)}</strong>
+                    <p>${C.escapeHtml(n.body)}</p>
+                    <div class="notif-actions">
+                      <button type="button" class="btn btn-primary btn-sm" data-approve-send="${ch}" data-id="${C.escapeHtml(n.loanId)}" data-close-modal="notifDrawer">Approve &amp; Send</button>
+                      <button type="button" class="btn btn-secondary btn-sm" data-approve-action="snooze" data-id="${C.escapeHtml(n.loanId)}">Snooze</button>
+                      <button type="button" class="btn btn-ghost btn-sm" data-approve-action="skip" data-id="${C.escapeHtml(n.loanId)}">Skip</button>
+                    </div>
+                  </div>
+                `;
+              }
+              return `
+                <div class="notif-item sev-${n.severity} ${n.read ? 'is-read' : ''}">
+                  <strong>${C.escapeHtml(n.title)}</strong>
+                  <p>${C.escapeHtml(n.body)}</p>
+                  <div class="notif-actions">
+                    ${n.loanId ? `<button type="button" class="btn btn-primary btn-sm" data-action="record" data-id="${C.escapeHtml(n.loanId)}" data-close-modal="notifDrawer">Record Pay</button>` : ''}
+                    ${n.loanId ? `<button type="button" class="btn btn-secondary btn-sm" data-action="remind" data-id="${C.escapeHtml(n.loanId)}" data-close-modal="notifDrawer">Remind</button>` : ''}
+                    ${!n.loanId ? `<button type="button" class="btn btn-primary btn-sm" id="notifExportBtn">Export Backup</button>` : ''}
+                    ${!n.read ? `<button type="button" class="btn btn-ghost btn-sm" data-dismiss-alert="${C.escapeHtml(n.key)}">Dismiss</button>` : ''}
+                  </div>
                 </div>
-              </div>
-            `
-            )
+              `;
+            })
             .join('');
 
     const expBtn = $('notifExportBtn');
@@ -1018,12 +1326,18 @@
       $('loanIdInput').value = editLoan.id;
       $('friendNameInput').value = editLoan.friendName;
       $('friendPhoneInput').value = editLoan.phone || '';
+      $('friendEmailInput').value = editLoan.email || '';
       $('principalInput').value = editLoan.principal;
       $('rateInput').value = editLoan.rate;
       $('startDateInput').value = editLoan.startDate;
       $('categoryInput').value = editLoan.category || 'Personal';
       $('interestModeInput').value = editLoan.interestMode || 'reducing';
       $('loanNoteInput').value = editLoan.note || '';
+      const ar = editLoan.autoRemind || { enabled: false, channel: 'whatsapp', daysBefore: 3 };
+      $('autoRemindEnabledInput').checked = Boolean(ar.enabled);
+      $('autoRemindChannelInput').value = ar.channel || 'whatsapp';
+      $('autoRemindDaysInput').value = ar.daysBefore !== undefined ? ar.daysBefore : 3;
+      $('autoRemindOptionsRow').classList.toggle('hidden', !ar.enabled);
     } else {
       $('loanModalTitle').textContent = 'Add New Loan';
       $('loanSubmitBtn').textContent = 'Save Loan';
@@ -1033,6 +1347,10 @@
       $('rateInput').value = String(settings.defaultRate);
       $('categoryInput').value = 'Personal';
       $('interestModeInput').value = 'reducing';
+      $('autoRemindEnabledInput').checked = false;
+      $('autoRemindChannelInput').value = 'whatsapp';
+      $('autoRemindDaysInput').value = String(settings.dueSoonDays);
+      $('autoRemindOptionsRow').classList.add('hidden');
     }
     updateLoanPreview();
     openModal($('loanModal'));
@@ -1070,12 +1388,19 @@
     const id = $('loanIdInput').value.trim();
     const friendName = $('friendNameInput').value.trim();
     const phone = $('friendPhoneInput').value.trim();
+    const email = $('friendEmailInput').value.trim();
     const principal = C.round2(Number($('principalInput').value));
     const rate = C.round2(Number($('rateInput').value));
     const startDate = $('startDateInput').value;
     const category = $('categoryInput').value || 'Personal';
     const interestMode = $('interestModeInput').value === 'flat' ? 'flat' : 'reducing';
     const note = $('loanNoteInput').value.trim();
+    const autoRemind = {
+      enabled: $('autoRemindEnabledInput').checked,
+      channel: $('autoRemindChannelInput').value || 'whatsapp',
+      daysBefore: Math.min(14, Math.max(0, Math.round(Number($('autoRemindDaysInput').value) || 0))),
+      repeatDays: 3,
+    };
 
     let ok = true;
     if (!friendName) { $('friendNameError').textContent = "Please enter your friend's name."; $('friendNameInput').classList.add('invalid'); ok = false; }
@@ -1088,14 +1413,16 @@
     if (id) {
       const idx = data.loans.findIndex((l) => l.id === id);
       if (idx !== -1) {
-        data.loans[idx] = { ...data.loans[idx], friendName, phone, principal, rate, startDate, category, interestMode, note, updatedAt: now };
+        const prevRepeat = (data.loans[idx].autoRemind && data.loans[idx].autoRemind.repeatDays) || 3;
+        autoRemind.repeatDays = prevRepeat;
+        data.loans[idx] = { ...data.loans[idx], friendName, phone, email, principal, rate, startDate, category, interestMode, note, autoRemind, updatedAt: now };
         persistData();
         closeModal($('loanModal'));
         render();
         showToast(`Updated loan for ${friendName}.`, 'success');
       }
     } else {
-      data.loans.unshift({ id: C.uid('loan'), friendName, phone, principal, rate, startDate, category, interestMode, note, createdAt: now, updatedAt: now });
+      data.loans.unshift({ id: C.uid('loan'), friendName, phone, email, principal, rate, startDate, category, interestMode, note, autoRemind, createdAt: now, updatedAt: now });
       persistData();
       closeModal($('loanModal'));
       render();
@@ -1405,10 +1732,13 @@
 
   function syncReminderLinks() {
     const loan = data.loans.find((l) => l.id === ui.reminderLoanId);
-    const msg = encodeURIComponent($('reminderMessageInput').value);
+    const rawMsg = $('reminderMessageInput').value;
+    const msg = encodeURIComponent(rawMsg);
     const normPhone = loan ? C.normalizePhoneForLink(loan.phone) : '';
+    const m = loan ? C.computeLoanMetrics(loan, data.payments, C.getTodayISO(), settings.dueSoonDays) : null;
     $('remWhatsAppLink').href = normPhone ? `https://wa.me/${normPhone}?text=${msg}` : `https://wa.me/?text=${msg}`;
     $('remSmsLink').href = normPhone ? `sms:${normPhone}?body=${msg}` : `sms:?body=${msg}`;
+    $('remEmailLink').href = C.buildEmailLink(loan ? loan.email : '', m ? C.buildReminderEmailSubject(m) : 'Payment Reminder', rawMsg);
   }
 
   // Receipt Modal
@@ -1468,7 +1798,7 @@
       label: 'Delete Payment',
       onConfirm: () => {
         data.payments = data.payments.filter((x) => x.id !== paymentId);
-        persistData();
+        persistData({ type: 'payment', id: paymentId });
         render();
         if (ui.detailsLoanId && !$('detailsModal').classList.contains('hidden')) renderDetailsModal(ui.detailsLoanId);
         showToast('Payment deleted.');
@@ -1485,9 +1815,12 @@
       message: count > 0 ? `This removes the loan and its ${count} payment records permanently.` : `This removes ${loan.friendName}'s loan permanently.`,
       label: 'Delete Loan',
       onConfirm: () => {
+        const removedPayIds = data.payments.filter((p) => p.loanId === loanId).map((p) => p.id);
         data.loans = data.loans.filter((l) => l.id !== loanId);
         data.payments = data.payments.filter((p) => p.loanId !== loanId);
-        persistData();
+        data.reminders = (data.reminders || []).filter((r) => r.loanId !== loanId);
+        removedPayIds.forEach((pid) => { if (SYNC) SYNC.markDirty({ type: 'payment', id: pid }); });
+        persistData({ type: 'loan', id: loanId });
         closeModal($('detailsModal'));
         render();
         showToast(`Deleted ${loan.friendName}'s loan.`);
@@ -1524,10 +1857,11 @@
   function exportJsonBackup() {
     const payload = {
       app: 'PennyWise',
-      schemaVersion: 2,
+      schemaVersion: 3,
       exportedAt: new Date().toISOString(),
       loans: data.loans,
       payments: data.payments,
+      reminders: data.reminders || [],
       settings: { ...settings, security: { pinEnabled: false, pinSalt: '', pinHash: '', pinLength: 4, autoLockMinutes: 5 } }, // never export PIN hash
     };
     C.downloadFile(JSON.stringify(payload, null, 2), `pennywise-backup-${C.getTodayISO()}.json`, 'application/json');
@@ -1548,7 +1882,8 @@
         }
         const validLoans = parsed.loans.map(C.normalizeLoan).filter(Boolean);
         const validPayments = parsed.payments.map(C.normalizePayment).filter(Boolean);
-        ui.pendingImport = { loans: validLoans, payments: validPayments, settings: parsed.settings || null };
+        const validReminders = Array.isArray(parsed.reminders) ? parsed.reminders.map(C.normalizeReminder).filter(Boolean) : [];
+        ui.pendingImport = { loans: validLoans, payments: validPayments, reminders: validReminders, settings: parsed.settings || null };
 
         $('importSummaryText').textContent = `Backup contains ${validLoans.length} valid loan(s) and ${validPayments.length} payment record(s). Would you like to merge with your current data or replace everything?`;
         openModal($('importModal'));
@@ -1566,7 +1901,7 @@
     C.savePreImportSnapshot(data, settings);
 
     if (mode === 'replace') {
-      data = { loans: ui.pendingImport.loans, payments: ui.pendingImport.payments };
+      data = { loans: ui.pendingImport.loans, payments: ui.pendingImport.payments, reminders: ui.pendingImport.reminders || [] };
       if (ui.pendingImport.settings) {
         const keepSec = settings.security;
         settings = C.normalizeSettings(ui.pendingImport.settings);
@@ -1576,8 +1911,10 @@
     } else {
       const existingLoanIds = new Set(data.loans.map((l) => l.id));
       const existingPayIds = new Set(data.payments.map((p) => p.id));
+      const existingRemIds = new Set((data.reminders || []).map((r) => r.id));
       ui.pendingImport.loans.forEach((l) => { if (!existingLoanIds.has(l.id)) data.loans.push(l); });
       ui.pendingImport.payments.forEach((p) => { if (!existingPayIds.has(p.id)) data.payments.push(p); });
+      (ui.pendingImport.reminders || []).forEach((r) => { if (!existingRemIds.has(r.id)) data.reminders.push(r); });
     }
 
     ui.pendingImport = null;
@@ -1595,10 +1932,10 @@
     const s4 = C.addMonthsAnchored(today, -3);
     const now = new Date().toISOString();
 
-    const l1 = { id: C.uid('loan'), friendName: 'Rohan Sharma', phone: '9876543210', principal: 50000, rate: 2, startDate: s1, category: 'Emergency', interestMode: 'reducing', note: 'UPI · hospital bill', createdAt: now, updatedAt: now };
-    const l2 = { id: C.uid('loan'), friendName: 'Priya Nair', phone: '9812345678', principal: 25000, rate: 1.5, startDate: s2, category: 'Personal', interestMode: 'reducing', note: 'Bike down payment', createdAt: now, updatedAt: now };
-    const l3 = { id: C.uid('loan'), friendName: 'Karthik Reddy', phone: '9700112233', principal: 80000, rate: 2, startDate: s3, category: 'Business', interestMode: 'reducing', note: 'Shop inventory', createdAt: now, updatedAt: now };
-    const l4 = { id: C.uid('loan'), friendName: 'Ananya Verma', phone: '9988776655', principal: 15000, rate: 2, startDate: s4, category: 'Travel', interestMode: 'reducing', note: 'Goa trip deposit', createdAt: now, updatedAt: now };
+    const l1 = { id: C.uid('loan'), friendName: 'Rohan Sharma', phone: '9876543210', email: 'rohan@example.com', principal: 50000, rate: 2, startDate: s1, category: 'Emergency', interestMode: 'reducing', note: 'UPI · hospital bill', autoRemind: { enabled: true, channel: 'whatsapp', daysBefore: 3, repeatDays: 3 }, createdAt: now, updatedAt: now };
+    const l2 = { id: C.uid('loan'), friendName: 'Priya Nair', phone: '9812345678', email: 'priya@example.com', principal: 25000, rate: 1.5, startDate: s2, category: 'Personal', interestMode: 'reducing', note: 'Bike down payment', autoRemind: { enabled: true, channel: 'both', daysBefore: 3, repeatDays: 3 }, createdAt: now, updatedAt: now };
+    const l3 = { id: C.uid('loan'), friendName: 'Karthik Reddy', phone: '9700112233', email: '', principal: 80000, rate: 2, startDate: s3, category: 'Business', interestMode: 'reducing', note: 'Shop inventory', autoRemind: { enabled: false, channel: 'whatsapp', daysBefore: 3, repeatDays: 3 }, createdAt: now, updatedAt: now };
+    const l4 = { id: C.uid('loan'), friendName: 'Ananya Verma', phone: '9988776655', email: '', principal: 15000, rate: 2, startDate: s4, category: 'Travel', interestMode: 'reducing', note: 'Goa trip deposit', autoRemind: { enabled: false, channel: 'whatsapp', daysBefore: 3, repeatDays: 3 }, createdAt: now, updatedAt: now };
 
     data.loans.unshift(l1, l2, l3, l4);
     data.payments.push(
@@ -1613,6 +1950,79 @@
     persistData();
     render();
     showToast('Loaded 4 sample loans to preview all features.', 'success');
+  }
+
+  // --- Auth Overlay (Email Login / Sign Up / Reset) ---
+
+  function openAuthOverlay(mode = 'signin') {
+    setAuthMode(mode);
+    $('authSetupNote').classList.toggle('hidden', Boolean(SYNC && SYNC.isConfigured()));
+    $('authOverlay').classList.remove('hidden');
+  }
+
+  function closeAuthOverlay() {
+    $('authOverlay').classList.add('hidden');
+  }
+
+  function setAuthMode(mode) {
+    ui.authMode = mode;
+    $('authError').textContent = '';
+    $('authSuccess').classList.add('hidden');
+    $('authTabSignIn').classList.toggle('active', mode === 'signin');
+    $('authTabSignUp').classList.toggle('active', mode === 'signup');
+    $('authPasswordGroup').classList.toggle('hidden', mode === 'forgot');
+    $('authPasswordInput').required = mode !== 'forgot';
+    $('authTitle').textContent = mode === 'signup' ? 'Create Your Account' : mode === 'forgot' ? 'Reset Password' : 'PennyWise Cloud';
+    $('authSubmitBtn').textContent = mode === 'signup' ? 'Create Account' : mode === 'forgot' ? 'Send Reset Email' : 'Sign In';
+    $('authForgotBtn').textContent = mode === 'forgot' ? 'Back to Sign In' : 'Forgot password?';
+  }
+
+  async function handleAuthSubmit(e) {
+    e.preventDefault();
+    const email = $('authEmailInput').value.trim();
+    const password = $('authPasswordInput').value;
+    $('authError').textContent = '';
+    $('authSuccess').classList.add('hidden');
+
+    if (!email) { $('authError').textContent = 'Please enter your email address.'; return; }
+    if (ui.authMode !== 'forgot' && password.length < 6) { $('authError').textContent = 'Password must be at least 6 characters.'; return; }
+    if (!SYNC || !SYNC.isConfigured()) {
+      $('authError').textContent = 'Configure Supabase URL & Anon Key in Settings → Cloud Sync first.';
+      $('authSetupNote').classList.remove('hidden');
+      return;
+    }
+
+    $('authSubmitBtn').disabled = true;
+    try {
+      if (ui.authMode === 'forgot') {
+        const { error } = await SYNC.sendPasswordReset(email);
+        if (error) throw error;
+        $('authSuccess').textContent = 'Password reset link sent! Check your email inbox.';
+        $('authSuccess').classList.remove('hidden');
+      } else if (ui.authMode === 'signup') {
+        const { data: res, error } = await SYNC.signUp(email, password);
+        if (error) throw error;
+        if (res && res.session) {
+          closeAuthOverlay();
+          await runCloudSync(true);
+          showToast('Account created & synced!', 'success');
+        } else {
+          $('authSuccess').textContent = 'Account created! Check your email to confirm, then Sign In.';
+          $('authSuccess').classList.remove('hidden');
+          setAuthMode('signin');
+        }
+      } else {
+        const { error } = await SYNC.signIn(email, password);
+        if (error) throw error;
+        closeAuthOverlay();
+        await runCloudSync(true);
+        showToast('Signed in & synced!', 'success');
+      }
+    } catch (err) {
+      $('authError').textContent = err.message || 'Authentication failed.';
+    } finally {
+      $('authSubmitBtn').disabled = false;
+    }
   }
 
   // --- PIN Lock Screen ---
@@ -1729,6 +2139,27 @@
         return;
       }
 
+      const appSend = e.target.closest('[data-approve-send]');
+      if (appSend) {
+        approveAndSendReminder(appSend.dataset.id, appSend.dataset.approveSend);
+        return;
+      }
+
+      const appAct = e.target.closest('[data-approve-action]');
+      if (appAct) {
+        const { id } = appAct.dataset;
+        const kind = appAct.dataset.approveAction;
+        if (kind === 'snooze') {
+          recordReminderDecision(id, 'snoozed', 'whatsapp', { days: 1 });
+          showToast('Reminder snoozed for 1 day.');
+        } else {
+          recordReminderDecision(id, 'skipped', 'whatsapp');
+          showToast('Reminder skipped for this cycle.');
+        }
+        render();
+        return;
+      }
+
       const chip = e.target.closest('[data-quick-amount]');
       if (chip) {
         $('paymentAmountInput').value = chip.dataset.quickAmount;
@@ -1778,12 +2209,116 @@
       }
     });
 
+    // Selective Automation toggle / field changes
+    document.addEventListener('change', (e) => {
+      const tgl = e.target.closest('[data-auto-toggle]');
+      if (tgl) {
+        const loan = data.loans.find((l) => l.id === tgl.dataset.autoToggle);
+        if (loan) {
+          loan.autoRemind = { ...(loan.autoRemind || { channel: 'whatsapp', daysBefore: 3, repeatDays: 3 }), enabled: tgl.checked };
+          loan.updatedAt = new Date().toISOString();
+          persistData();
+          render();
+          showToast(tgl.checked ? `Reminders enabled for ${loan.friendName} (asks permission first).` : `Reminders turned off for ${loan.friendName}.`);
+        }
+        return;
+      }
+
+      const fld = e.target.closest('[data-auto-field]');
+      if (fld) {
+        const loan = data.loans.find((l) => l.id === fld.dataset.id);
+        if (loan) {
+          const key = fld.dataset.autoField;
+          loan.autoRemind = { ...(loan.autoRemind || { enabled: true, channel: 'whatsapp', daysBefore: 3, repeatDays: 3 }) };
+          if (key === 'channel') loan.autoRemind.channel = fld.value;
+          else if (key === 'daysBefore') loan.autoRemind.daysBefore = Math.min(14, Math.max(0, Math.round(Number(fld.value) || 0)));
+          else if (key === 'repeatDays') loan.autoRemind.repeatDays = Math.min(30, Math.max(1, Math.round(Number(fld.value) || 3)));
+          loan.updatedAt = new Date().toISOString();
+          persistData();
+          render();
+        }
+      }
+    });
+
+    $('autoSnoozeAllBtn').addEventListener('click', () => {
+      const aps = C.getPendingApprovals(getMetricsList(), data.reminders, C.getTodayISO());
+      aps.forEach((ap) => recordReminderDecision(ap.loanId, 'snoozed', ap.channel, { days: 1 }));
+      render();
+      showToast(`Snoozed ${aps.length} reminder(s) for 1 day.`);
+    });
+
+    $('autoClearLogBtn').addEventListener('click', () => {
+      openConfirm({
+        title: 'Clear reminder log?',
+        message: 'Remove all recorded sent, snoozed, and skipped reminder entries?',
+        label: 'Clear Log',
+        onConfirm: () => {
+          const ids = (data.reminders || []).map((r) => r.id);
+          ids.forEach((id) => { if (SYNC) SYNC.markDirty({ type: 'reminder', id }); });
+          data.reminders = [];
+          persistData();
+          render();
+          showToast('Reminder log cleared.');
+        },
+      });
+    });
+
+    // Auto-remind toggle inside Add/Edit Loan modal
+    $('autoRemindEnabledInput').addEventListener('change', (e) => {
+      $('autoRemindOptionsRow').classList.toggle('hidden', !e.target.checked);
+    });
+
+    // Topbar Sync pill & Auth overlay
+    $('syncStatusBtn').addEventListener('click', () => {
+      if (SYNC && SYNC.getCurrentUser()) navigateTo('settings');
+      else openAuthOverlay('signin');
+    });
+    $('openAuthModalBtn').addEventListener('click', () => openAuthOverlay('signin'));
+    $('authTabSignIn').addEventListener('click', () => setAuthMode('signin'));
+    $('authTabSignUp').addEventListener('click', () => setAuthMode('signup'));
+    $('authForgotBtn').addEventListener('click', () => setAuthMode(ui.authMode === 'forgot' ? 'signin' : 'forgot'));
+    $('authLocalBtn').addEventListener('click', closeAuthOverlay);
+    $('authOpenSettingsBtn').addEventListener('click', () => {
+      closeAuthOverlay();
+      navigateTo('settings');
+      $('cloudConfigDetails').open = true;
+    });
+    $('authForm').addEventListener('submit', handleAuthSubmit);
+
+    // Settings Cloud Sync controls
+    $('cloudSyncNowBtn').addEventListener('click', () => runCloudSync(true));
+    $('cloudSignOutBtn').addEventListener('click', async () => {
+      if (SYNC) await SYNC.signOut();
+      render();
+      showToast('Signed out. Your local copy remains safe.');
+    });
+    $('cloudConfigForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const url = $('cfgSupabaseUrl').value.trim();
+      const key = $('cfgSupabaseKey').value.trim();
+      if (!url || !key) { showToast('Enter both Project URL and Anon Key.', 'error'); return; }
+      const res = await SYNC.saveConfig(url, key);
+      render();
+      if (res.ready) showToast('Supabase connected! You can now sign in.', 'success');
+      else showToast(res.reason === 'library' ? 'Saved! Go online to connect Supabase.' : 'Invalid Supabase URL or key.', 'error');
+    });
+    $('cfgClearSupabaseBtn').addEventListener('click', () => {
+      SYNC.saveConfig('', '');
+      render();
+      showToast('Disconnected from Supabase.');
+    });
+
+    // Auto-sync when device reconnects to internet
+    window.addEventListener('online', () => {
+      if (SYNC && SYNC.getCurrentUser()) runCloudSync(false);
+    });
+
     // Topbar & Sidebar
     $('newLoanBtn').addEventListener('click', () => openLoanModal(null));
     $('notifBtn').addEventListener('click', () => { renderNotificationsDrawer(); openModal($('notifDrawer')); });
     $('markAllReadBtn').addEventListener('click', () => {
       const today = C.getTodayISO();
-      C.generateNotifications(getMetricsList(), settings, today).forEach((n) => { settings.dismissedAlerts[n.key] = today; });
+      C.generateNotifications(getMetricsList(), settings, today, data.reminders).forEach((n) => { settings.dismissedAlerts[n.key] = today; });
       persistSettings();
       render();
     });
@@ -1883,7 +2418,15 @@
     $('reminderMessageInput').addEventListener('input', syncReminderLinks);
     $('remCopyBtn').addEventListener('click', async () => {
       const ok = await C.copyText($('reminderMessageInput').value);
+      if (ok && ui.reminderLoanId) recordReminderDecision(ui.reminderLoanId, 'sent', 'copy', { message: $('reminderMessageInput').value });
       showToast(ok ? 'Reminder copied!' : 'Copy failed.', ok ? 'success' : 'error');
+    });
+    ['remWhatsAppLink', 'remEmailLink', 'remSmsLink'].forEach((id) => {
+      $(id).addEventListener('click', () => {
+        if (!ui.reminderLoanId) return;
+        const ch = id === 'remEmailLink' ? 'email' : id === 'remSmsLink' ? 'sms' : 'whatsapp';
+        recordReminderDecision(ui.reminderLoanId, 'sent', ch, { message: $('reminderMessageInput').value });
+      });
     });
 
     // Settings
@@ -1980,7 +2523,7 @@
         message: `Restore the snapshot saved on ${C.formatDisplayDate(snap.savedAt.slice(0, 10))} (${snap.loans.length} loans, ${snap.payments.length} payments)?`,
         label: 'Restore Snapshot',
         onConfirm: () => {
-          data = { loans: snap.loans, payments: snap.payments };
+          data = { loans: snap.loans, payments: snap.payments, reminders: snap.reminders || [] };
           persistData();
           C.clearPreImportSnapshot();
           render();
@@ -1995,7 +2538,13 @@
         message: 'Permanently delete all loans and payment history from this browser? Consider exporting a JSON backup first.',
         label: 'Clear Everything',
         onConfirm: () => {
-          data = { loans: [], payments: [] };
+          const oldLoans = data.loans.map((l) => l.id);
+          const oldPays = data.payments.map((p) => p.id);
+          const oldRems = (data.reminders || []).map((r) => r.id);
+          oldLoans.forEach((id) => { if (SYNC) SYNC.markDirty({ type: 'loan', id }); });
+          oldPays.forEach((id) => { if (SYNC) SYNC.markDirty({ type: 'payment', id }); });
+          oldRems.forEach((id) => { if (SYNC) SYNC.markDirty({ type: 'reminder', id }); });
+          data = { loans: [], payments: [], reminders: [] };
           persistData();
           render();
           showToast('All data cleared.');
@@ -2019,6 +2568,7 @@
 
   function boot() {
     data = C.loadData();
+    if (!Array.isArray(data.reminders)) data.reminders = [];
     settings = C.loadSettings();
     populateStaticSelects();
     bindEvents();
@@ -2041,6 +2591,30 @@
 
     if (data.loadError) {
       showToast('Warning: some saved data could not be parsed.', 'error');
+    }
+
+    // Initialize Supabase Cloud Sync non-blockingly once deferred script is ready
+    if (SYNC) {
+      SYNC.setListeners({
+        onAuthChange: (user) => {
+          if (user) runCloudSync(false);
+          else render();
+        },
+        onSyncStatus: (st) => {
+          syncState = st;
+          updateSyncPillUI();
+          if (ui.activeView === 'settings') renderSettings();
+        },
+        onRemoteData: () => {
+          runCloudSync(false);
+        },
+      });
+      setTimeout(async () => {
+        const res = await SYNC.initClient();
+        if (res.ready && res.user) {
+          runCloudSync(false);
+        }
+      }, 150);
     }
   }
 
