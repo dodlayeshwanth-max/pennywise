@@ -1,10 +1,10 @@
-/* PennyWise v3 — Supabase Email Auth & Real-Time Cross-Device Sync Engine */
+/* PennyWise v4 — Supabase Email Auth & User-Isolated Real-Time Sync Engine */
 (function (global) {
   'use strict';
 
-  const CLOUD_CONFIG_KEY = 'pennywise_cloud_config_v1';
-  const PENDING_QUEUE_KEY = 'pennywise_sync_queue_v1';
-  const LAST_SYNC_KEY = 'pennywise_last_sync_v1';
+  const LEGACY_PENDING_QUEUE_KEY = 'pennywise_sync_queue_v1';
+  const LEGACY_LAST_SYNC_KEY = 'pennywise_last_sync_v1';
+  const LEGACY_CLOUD_CONFIG_KEY = 'pennywise_cloud_config_v1';
 
   let client = null;
   let currentUser = null;
@@ -18,33 +18,10 @@
 
   function getConfig() {
     const fileCfg = (global.PW && global.PW.cloudConfig) || {};
-    let stored = {};
-    try {
-      const raw = global.localStorage.getItem(CLOUD_CONFIG_KEY);
-      if (raw) stored = JSON.parse(raw) || {};
-    } catch {
-      stored = {};
-    }
     return {
-      url: String(stored.url || fileCfg.url || '').trim().replace(/\/+$/, ''),
-      anonKey: String(stored.anonKey || fileCfg.anonKey || '').trim(),
+      url: String(fileCfg.url || '').trim().replace(/\/+$/, ''),
+      anonKey: String(fileCfg.anonKey || '').trim(),
     };
-  }
-
-  function saveConfig(url, anonKey) {
-    const cleanUrl = String(url || '').trim().replace(/\/+$/, '');
-    const cleanKey = String(anonKey || '').trim();
-    try {
-      if (!cleanUrl && !cleanKey) {
-        global.localStorage.removeItem(CLOUD_CONFIG_KEY);
-      } else {
-        global.localStorage.setItem(CLOUD_CONFIG_KEY, JSON.stringify({ url: cleanUrl, anonKey: cleanKey }));
-      }
-    } catch {
-      // ignore
-    }
-    teardown();
-    return initClient();
   }
 
   function isConfigured() {
@@ -56,25 +33,50 @@
     return Boolean(global.supabase && typeof global.supabase.createClient === 'function');
   }
 
-  function getLastSyncAt() {
-    try {
-      return global.localStorage.getItem(LAST_SYNC_KEY) || null;
-    } catch {
-      return null;
-    }
+  function queueKeyFor(userId) {
+    return userId ? `pennywise_u_${userId}_sync_queue` : 'pennywise_guest_sync_queue';
   }
 
-  function setLastSyncAt(iso) {
+  function lastSyncKeyFor(userId) {
+    return userId ? `pennywise_u_${userId}_last_sync` : 'pennywise_guest_last_sync';
+  }
+
+  function cleanupLegacySharedKeys() {
     try {
-      if (iso) global.localStorage.setItem(LAST_SYNC_KEY, iso);
+      global.localStorage.removeItem(LEGACY_PENDING_QUEUE_KEY);
+      global.localStorage.removeItem(LEGACY_LAST_SYNC_KEY);
+      global.localStorage.removeItem(LEGACY_CLOUD_CONFIG_KEY);
     } catch {
       // ignore
     }
   }
 
-  function loadQueue() {
+  function getLastSyncAt(userIdOverride) {
+    const uid = userIdOverride !== undefined ? userIdOverride : (currentUser ? currentUser.id : null);
+    if (!uid) return null;
     try {
-      const raw = global.localStorage.getItem(PENDING_QUEUE_KEY);
+      return global.localStorage.getItem(lastSyncKeyFor(uid)) || null;
+    } catch {
+      return null;
+    }
+  }
+
+  function setLastSyncAt(iso, userId) {
+    if (!userId) return;
+    try {
+      if (iso) global.localStorage.setItem(lastSyncKeyFor(userId), iso);
+    } catch {
+      // ignore
+    }
+  }
+
+  function loadQueue(userIdOverride) {
+    const uid = userIdOverride !== undefined ? userIdOverride : (currentUser ? currentUser.id : null);
+    if (!uid) {
+      return { dirty: false, deletedLoans: [], deletedPayments: [], deletedReminders: [] };
+    }
+    try {
+      const raw = global.localStorage.getItem(queueKeyFor(uid));
       const q = raw ? JSON.parse(raw) : {};
       return {
         dirty: Boolean(q.dirty),
@@ -87,40 +89,42 @@
     }
   }
 
-  function saveQueue(q) {
+  function saveQueue(q, userIdOverride) {
+    const uid = userIdOverride !== undefined ? userIdOverride : (currentUser ? currentUser.id : null);
+    if (!uid) return;
     try {
-      global.localStorage.setItem(PENDING_QUEUE_KEY, JSON.stringify(q));
+      global.localStorage.setItem(queueKeyFor(uid), JSON.stringify(q));
     } catch {
       // ignore
     }
   }
 
-  function markDirty(deleteInfo) {
-    const q = loadQueue();
+  function markDirty(deleteInfo, userIdOverride) {
+    const uid = userIdOverride !== undefined ? userIdOverride : (currentUser ? currentUser.id : null);
+    if (!uid) return;
+    const q = loadQueue(uid);
     q.dirty = true;
-    if (deleteInfo && deleteInfo.type === 'loan' && deleteInfo.id) {
-      if (!q.deletedLoans.includes(deleteInfo.id)) q.deletedLoans.push(deleteInfo.id);
+    if (deleteInfo && deleteInfo.type === 'loan' && deleteInfo.id && !q.deletedLoans.includes(deleteInfo.id)) {
+      q.deletedLoans.push(deleteInfo.id);
     }
-    if (deleteInfo && deleteInfo.type === 'payment' && deleteInfo.id) {
-      if (!q.deletedPayments.includes(deleteInfo.id)) q.deletedPayments.push(deleteInfo.id);
+    if (deleteInfo && deleteInfo.type === 'payment' && deleteInfo.id && !q.deletedPayments.includes(deleteInfo.id)) {
+      q.deletedPayments.push(deleteInfo.id);
     }
-    if (deleteInfo && deleteInfo.type === 'reminder' && deleteInfo.id) {
-      if (!q.deletedReminders.includes(deleteInfo.id)) q.deletedReminders.push(deleteInfo.id);
+    if (deleteInfo && deleteInfo.type === 'reminder' && deleteInfo.id && !q.deletedReminders.includes(deleteInfo.id)) {
+      q.deletedReminders.push(deleteInfo.id);
     }
-    saveQueue(q);
+    saveQueue(q, uid);
   }
 
   function emitStatus(status, message) {
     listeners.onSyncStatus({ status, message: message || '', lastSyncAt: getLastSyncAt(), user: currentUser });
   }
 
-  function teardown() {
+  function removeRealtimeChannel() {
     if (realtimeChannel && client) {
       try { client.removeChannel(realtimeChannel); } catch { /* ignore */ }
     }
     realtimeChannel = null;
-    client = null;
-    currentUser = null;
   }
 
   function setListeners(cbs) {
@@ -128,6 +132,7 @@
   }
 
   async function initClient() {
+    cleanupLegacySharedKeys();
     if (!isConfigured()) {
       emitStatus('unconfigured', 'Local mode');
       return { ready: false, reason: 'unconfigured' };
@@ -153,24 +158,27 @@
 
       client.auth.onAuthStateChange((_event, session) => {
         const nextUser = session ? session.user : null;
-        const changed = (currentUser && currentUser.id) !== (nextUser && nextUser.id);
+        const prevId = currentUser ? currentUser.id : null;
+        const nextId = nextUser ? nextUser.id : null;
+        const changed = prevId !== nextId;
+
+        if (changed) {
+          removeRealtimeChannel();
+        }
         currentUser = nextUser;
+
         if (currentUser) {
-          subscribeRealtime();
+          subscribeRealtime(currentUser.id);
           if (changed) listeners.onAuthChange(currentUser);
           emitStatus(navigator.onLine ? 'synced' : 'offline', currentUser.email);
         } else {
-          if (realtimeChannel && client) {
-            try { client.removeChannel(realtimeChannel); } catch { /* ignore */ }
-            realtimeChannel = null;
-          }
           if (changed) listeners.onAuthChange(null);
           emitStatus('signed-out', 'Sign in to sync');
         }
       });
 
       if (currentUser) {
-        subscribeRealtime();
+        subscribeRealtime(currentUser.id);
         emitStatus(navigator.onLine ? 'synced' : 'offline', currentUser.email);
       } else {
         emitStatus('signed-out', 'Sign in to sync');
@@ -185,23 +193,25 @@
     }
   }
 
-  function subscribeRealtime() {
-    if (!client || !currentUser || realtimeChannel) return;
+  function subscribeRealtime(expectedUserId) {
+    if (!client || !currentUser || currentUser.id !== expectedUserId || realtimeChannel) return;
     let debounceTimer = null;
     const schedulePull = () => {
       if (debounceTimer) clearTimeout(debounceTimer);
       debounceTimer = setTimeout(() => {
-        if (typeof listeners.onRemoteData === 'function') listeners.onRemoteData();
+        // Guard against stale callbacks after logout / account switch
+        if (!currentUser || currentUser.id !== expectedUserId) return;
+        if (typeof listeners.onRemoteData === 'function') listeners.onRemoteData(expectedUserId);
       }, 450);
     };
 
     try {
       realtimeChannel = client
-        .channel(`pw-sync-${currentUser.id}`)
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'pw_loans', filter: `user_id=eq.${currentUser.id}` }, schedulePull)
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'pw_payments', filter: `user_id=eq.${currentUser.id}` }, schedulePull)
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'pw_reminders', filter: `user_id=eq.${currentUser.id}` }, schedulePull)
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'pw_settings', filter: `user_id=eq.${currentUser.id}` }, schedulePull)
+        .channel(`pw-sync-${expectedUserId}`)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'pw_loans', filter: `user_id=eq.${expectedUserId}` }, schedulePull)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'pw_payments', filter: `user_id=eq.${expectedUserId}` }, schedulePull)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'pw_reminders', filter: `user_id=eq.${expectedUserId}` }, schedulePull)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'pw_settings', filter: `user_id=eq.${expectedUserId}` }, schedulePull)
         .subscribe();
     } catch (err) {
       console.warn('Realtime subscription warning:', err);
@@ -212,7 +222,7 @@
 
   async function signUp(email, password) {
     const res = await initClient();
-    if (!res.ready) return { error: { message: 'Configure your Supabase URL and Anon Key in Settings first.' } };
+    if (!res.ready) return { error: { message: 'Cloud service is currently unavailable. Please try again online.' } };
     return client.auth.signUp({
       email: String(email || '').trim(),
       password: String(password || ''),
@@ -221,7 +231,7 @@
 
   async function signIn(email, password) {
     const res = await initClient();
-    if (!res.ready) return { error: { message: 'Configure your Supabase URL and Anon Key in Settings first.' } };
+    if (!res.ready) return { error: { message: 'Cloud service is currently unavailable. Please try again online.' } };
     return client.auth.signInWithPassword({
       email: String(email || '').trim(),
       password: String(password || ''),
@@ -230,31 +240,31 @@
 
   async function sendPasswordReset(email) {
     const res = await initClient();
-    if (!res.ready) return { error: { message: 'Configure your Supabase URL and Anon Key in Settings first.' } };
+    if (!res.ready) return { error: { message: 'Cloud service is currently unavailable. Please try again online.' } };
     return client.auth.resetPasswordForEmail(String(email || '').trim(), {
       redirectTo: global.location.href.split('#')[0],
     });
   }
 
   async function signOut() {
-    if (!client) return { error: null };
+    removeRealtimeChannel();
+    if (!client) {
+      currentUser = null;
+      emitStatus('signed-out', 'Signed out');
+      return { error: null };
+    }
     const result = await client.auth.signOut();
     currentUser = null;
-    if (realtimeChannel) {
-      try { client.removeChannel(realtimeChannel); } catch { /* ignore */ }
-      realtimeChannel = null;
-    }
     emitStatus('signed-out', 'Signed out');
     return result;
   }
 
-  // --- Sync Merge & Push/Pull ---
+  // --- Strict Per-User Sync Merge & Push/Pull ---
 
   function mergeRecordsById(localArr, remoteRows, deletedIds) {
     const deletedSet = new Set(deletedIds || []);
     const merged = new Map();
 
-    // Seed with remote non-deleted records (keep newest updated_at)
     const remoteDeleted = new Set();
     (remoteRows || []).forEach((row) => {
       if (row.deleted) {
@@ -266,7 +276,6 @@
       }
     });
 
-    // Apply local records if newer or absent remotely (and not deleted locally/remotely)
     (localArr || []).forEach((item) => {
       if (!item || !item.id || deletedSet.has(item.id) || remoteDeleted.has(item.id)) return;
       const existing = merged.get(item.id);
@@ -275,9 +284,7 @@
       } else {
         const localTime = Date.parse(item.updatedAt || item.createdAt || 0) || 0;
         const remoteTime = Date.parse(existing.updatedAt || existing.createdAt || 0) || 0;
-        if (localTime > remoteTime) {
-          merged.set(item.id, item);
-        }
+        if (localTime > remoteTime) merged.set(item.id, item);
       }
     });
 
@@ -287,13 +294,17 @@
   function sanitizeSettingsForCloud(settings) {
     if (!settings || typeof settings !== 'object') return {};
     const copy = { ...settings };
-    // Never store device PIN hash/salt in cloud
-    delete copy.security;
+    delete copy.security; // Never store device PIN hash/salt in cloud
     return copy;
   }
 
-  async function syncAll(localData, localSettings) {
+  async function syncAll(localData, localSettings, expectedUserId) {
     if (!client || !currentUser) return { ok: false, reason: 'not-signed-in' };
+    const userId = currentUser.id;
+    // Hard isolation guard: never sync if caller's loaded data belongs to a different account
+    if (expectedUserId && expectedUserId !== userId) {
+      return { ok: false, reason: 'user-mismatch' };
+    }
     if (!navigator.onLine) {
       emitStatus('offline', 'Saved locally (offline)');
       return { ok: false, reason: 'offline' };
@@ -304,11 +315,10 @@
     emitStatus('syncing', 'Syncing…');
 
     try {
-      const userId = currentUser.id;
-      const q = loadQueue();
-
-      // 1. Replay tombstones (soft deletes) queued locally
+      const q = loadQueue(userId);
       const nowIso = new Date().toISOString();
+
+      // 1. Replay tombstones strictly for this userId
       if (q.deletedLoans.length > 0) {
         await client.from('pw_loans').upsert(
           q.deletedLoans.map((id) => ({ id, user_id: userId, data: {}, updated_at: nowIso, deleted: true })),
@@ -328,7 +338,7 @@
         );
       }
 
-      // 2. Pull remote snapshots
+      // 2. Pull remote snapshots strictly owned by userId (double-enforced by Postgres RLS)
       const [loansRes, paymentsRes, remindersRes, settingsRes] = await Promise.all([
         client.from('pw_loans').select('id,data,updated_at,deleted').eq('user_id', userId),
         client.from('pw_payments').select('id,loan_id,data,updated_at,deleted').eq('user_id', userId),
@@ -341,18 +351,26 @@
       if (remindersRes.error) throw remindersRes.error;
       if (settingsRes.error) throw settingsRes.error;
 
-      // 3. Merge local + remote (last-write-wins by updatedAt)
-      const mergedLoans = mergeRecordsById(localData.loans, loansRes.data, q.deletedLoans);
-      const mergedPayments = mergeRecordsById(localData.payments, paymentsRes.data, q.deletedPayments);
-      const mergedReminders = mergeRecordsById(localData.reminders, remindersRes.data, q.deletedReminders);
+      // Abort applying if the signed-in user changed while requests were in flight
+      if (!currentUser || currentUser.id !== userId) {
+        return { ok: false, reason: 'user-changed' };
+      }
 
-      // Merge settings (keep device security PIN strictly local!)
+      // 3. Merge ONLY this user's local records with this user's remote rows
+      const safeLocalLoans = Array.isArray(localData && localData.loans) ? localData.loans : [];
+      const safeLocalPayments = Array.isArray(localData && localData.payments) ? localData.payments : [];
+      const safeLocalReminders = Array.isArray(localData && localData.reminders) ? localData.reminders : [];
+
+      const mergedLoans = mergeRecordsById(safeLocalLoans, loansRes.data, q.deletedLoans);
+      const mergedPayments = mergeRecordsById(safeLocalPayments, paymentsRes.data, q.deletedPayments);
+      const mergedReminders = mergeRecordsById(safeLocalReminders, remindersRes.data, q.deletedReminders);
+
       let mergedSettings = { ...localSettings };
       if (settingsRes.data && settingsRes.data.data && !q.dirty) {
         mergedSettings = { ...localSettings, ...settingsRes.data.data, security: localSettings.security };
       }
 
-      // 4. Upsert merged records back to Supabase (only when local has additions/dirty state)
+      // 4. Push back to Supabase ONLY when this user has dirty changes or initial data to upload
       const pushOps = [];
       if (mergedLoans.length > 0 && (q.dirty || (loansRes.data || []).length === 0)) {
         pushOps.push(
@@ -413,13 +431,13 @@
         if (failed) throw failed.error;
       }
 
-      // Clear pending queue & update sync timestamp
-      saveQueue({ dirty: false, deletedLoans: [], deletedPayments: [], deletedReminders: [] });
-      setLastSyncAt(nowIso);
+      saveQueue({ dirty: false, deletedLoans: [], deletedPayments: [], deletedReminders: [] }, userId);
+      setLastSyncAt(nowIso, userId);
       emitStatus('synced', `Synced · ${currentUser.email}`);
 
       return {
         ok: true,
+        userId,
         data: { loans: mergedLoans, payments: mergedPayments, reminders: mergedReminders },
         settings: mergedSettings,
         lastSyncAt: nowIso,
@@ -436,7 +454,6 @@
   global.PW = global.PW || {};
   global.PW.sync = {
     getConfig,
-    saveConfig,
     isConfigured,
     isLibraryLoaded,
     getCurrentUser: () => currentUser,

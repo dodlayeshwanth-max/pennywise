@@ -66,44 +66,128 @@
     return C.formatINR(amount, allowCompact && settings.compactNumbers ? { compact: true } : null);
   }
 
+  function clearTransientUI() {
+    ui.loanFilter = 'active';
+    ui.loanCategory = 'all';
+    ui.loanSearch = '';
+    ui.histType = 'all';
+    ui.histFriend = 'all';
+    ui.histMethod = 'all';
+    ui.histRange = 'all';
+    ui.histSearch = '';
+    ui.detailsLoanId = null;
+    ui.reminderLoanId = null;
+    ui.pendingImport = null;
+    ui.confirmCallback = null;
+    ui.backupBannerDismissed = false;
+    ui.browserNotifSentKey = '';
+    ui.pinBuffer = '';
+    ui.hiddenAt = null;
+
+    if ($('loanSearchInput')) $('loanSearchInput').value = '';
+    if ($('loanCategoryFilter')) $('loanCategoryFilter').value = 'all';
+    if ($('histSearchInput')) $('histSearchInput').value = '';
+    if ($('histMethodFilter')) $('histMethodFilter').value = 'all';
+    if ($('histRangeFilter')) $('histRangeFilter').value = 'all';
+    if ($('repScopeSelect')) $('repScopeSelect').value = 'all';
+
+    // Close any open modals or drawers from the previous account
+    document.querySelectorAll('.modal-backdrop, .drawer-backdrop').forEach((el) => el.classList.add('hidden'));
+    document.body.style.overflow = '';
+  }
+
+  function resetInMemoryState() {
+    if (syncTimer) {
+      clearTimeout(syncTimer);
+      syncTimer = null;
+    }
+    data = { loans: [], payments: [], reminders: [] };
+    settings = C.normalizeSettings(null);
+    clearTransientUI();
+    hideLockScreen();
+  }
+
+  async function activateUserContext(user, opts) {
+    const nextUid = user && user.id ? user.id : null;
+    const prevUid = C.getActiveUserId();
+    const force = Boolean(opts && opts.force);
+
+    if (!force && nextUid === prevUid && (!opts || !opts.alwaysSync)) return;
+
+    resetInMemoryState();
+
+    if (nextUid) {
+      // One-time safe migration of pre-isolation legacy data into the first owning account only
+      C.migrateLegacyDataToUser(nextUid);
+      C.setActiveUser(nextUid);
+      data = C.loadData(nextUid);
+      if (!Array.isArray(data.reminders)) data.reminders = [];
+      settings = C.loadSettings(nextUid);
+      render();
+      if (settings.security.pinEnabled) {
+        showLockScreen();
+      }
+      await runCloudSync(Boolean(opts && opts.showFeedback));
+    } else {
+      C.setActiveUser(null);
+      data = C.loadData(null);
+      if (!Array.isArray(data.reminders)) data.reminders = [];
+      settings = C.loadSettings(null);
+      render();
+      if (settings.security.pinEnabled) {
+        showLockScreen();
+      }
+    }
+  }
+
   function persistData(deleteInfo) {
-    if (!C.saveData(data)) {
+    const uid = C.getActiveUserId();
+    if (!C.saveData(data, uid)) {
       showToast('Could not save data (browser storage may be full).', 'error');
       return;
     }
-    if (SYNC) {
-      SYNC.markDirty(deleteInfo);
+    if (SYNC && uid) {
+      SYNC.markDirty(deleteInfo, uid);
       scheduleCloudSync();
     }
   }
 
   function persistSettings() {
-    C.saveSettings(settings);
-    if (SYNC) {
-      SYNC.markDirty();
+    const uid = C.getActiveUserId();
+    C.saveSettings(settings, uid);
+    if (SYNC && uid) {
+      SYNC.markDirty(null, uid);
       scheduleCloudSync();
     }
   }
 
   function scheduleCloudSync() {
-    if (!SYNC || !SYNC.getCurrentUser()) return;
+    const uid = C.getActiveUserId();
+    if (!SYNC || !SYNC.getCurrentUser() || !uid) return;
     if (syncTimer) clearTimeout(syncTimer);
     syncTimer = setTimeout(() => runCloudSync(false), 650);
   }
 
   async function runCloudSync(showFeedback) {
-    if (!SYNC || !SYNC.getCurrentUser()) return;
-    const res = await SYNC.syncAll(data, settings);
+    const currentCloudUser = SYNC ? SYNC.getCurrentUser() : null;
+    const requestUid = C.getActiveUserId();
+    if (!SYNC || !currentCloudUser || !requestUid || currentCloudUser.id !== requestUid) return;
+
+    const res = await SYNC.syncAll(data, settings, requestUid);
+
+    // Discard stale responses if user logged out or switched accounts mid-sync
+    if (C.getActiveUserId() !== requestUid) return;
+
     if (res.ok && res.data) {
       data = {
         loans: res.data.loans.map(C.normalizeLoan).filter(Boolean),
         payments: res.data.payments.map(C.normalizePayment).filter(Boolean),
         reminders: res.data.reminders.map(C.normalizeReminder).filter(Boolean),
       };
-      C.saveData(data);
+      C.saveData(data, requestUid);
       if (res.settings) {
         settings = C.normalizeSettings(res.settings);
-        C.saveSettings(settings);
+        C.saveSettings(settings, requestUid);
       }
       render();
       if (showFeedback) showToast('All devices synced!', 'success');
@@ -1154,11 +1238,8 @@
   // --- VIEW 6: SETTINGS ---
 
   function renderSettings() {
-    // Cloud Sync & Account card
+    // Cloud Sync & Account card (no Project URL or API Key exposed in UI)
     const user = SYNC ? SYNC.getCurrentUser() : null;
-    const cfg = SYNC ? SYNC.getConfig() : { url: '', anonKey: '' };
-    $('cfgSupabaseUrl').value = cfg.url || '';
-    $('cfgSupabaseKey').value = cfg.anonKey || '';
 
     const cloudBadge = $('cloudStatusBadge');
     $('cloudSignedInBox').classList.toggle('hidden', !user);
@@ -1168,18 +1249,18 @@
       cloudBadge.textContent = syncState.status === 'syncing' ? 'Syncing…' : syncState.status === 'error' ? 'Error' : 'Synced';
       cloudBadge.className = `status-badge ${syncState.status === 'error' ? 'badge-overdue' : 'badge-on-track'}`;
       $('cloudUserEmail').textContent = user.email;
-      const last = SYNC.getLastSyncAt();
+      const last = SYNC.getLastSyncAt(user.id);
       $('cloudLastSyncText').textContent = last ? `Last synced: ${new Date(last).toLocaleString('en-IN')}` : 'Ready to sync';
     } else if (SYNC && SYNC.isConfigured()) {
       cloudBadge.textContent = 'Signed out';
       cloudBadge.className = 'status-badge badge-due-soon';
       $('cloudOutHeading').textContent = 'Sign in with your email to sync';
-      $('cloudOutSub').textContent = 'Supabase is connected — sign in or create your account to sync laptop & phone.';
+      $('cloudOutSub').textContent = 'Every account has its own completely isolated data synced securely across devices.';
     } else {
       cloudBadge.textContent = 'Local only';
       cloudBadge.className = 'status-badge badge-settled';
-      $('cloudOutHeading').textContent = 'Connect free Supabase for live sync';
-      $('cloudOutSub').textContent = 'Add your Project URL & Anon Key below to enable real Email Login and phone↔laptop sync.';
+      $('cloudOutHeading').textContent = 'Cloud sync unavailable';
+      $('cloudOutSub').textContent = 'Working privately in local mode until online.';
     }
 
     $('setLenderName').value = settings.lenderName;
@@ -1947,7 +2028,6 @@
 
   function openAuthOverlay(mode = 'signin') {
     setAuthMode(mode);
-    $('authSetupNote').classList.toggle('hidden', Boolean(SYNC && SYNC.isConfigured()));
     $('authOverlay').classList.remove('hidden');
   }
 
@@ -1978,8 +2058,7 @@
     if (!email) { $('authError').textContent = 'Please enter your email address.'; return; }
     if (ui.authMode !== 'forgot' && password.length < 6) { $('authError').textContent = 'Password must be at least 6 characters.'; return; }
     if (!SYNC || !SYNC.isConfigured()) {
-      $('authError').textContent = 'Configure Supabase URL & Anon Key in Settings → Cloud Sync first.';
-      $('authSetupNote').classList.remove('hidden');
+      $('authError').textContent = 'Cloud authentication is currently unavailable. Please try again later.';
       return;
     }
 
@@ -1993,21 +2072,21 @@
       } else if (ui.authMode === 'signup') {
         const { data: res, error } = await SYNC.signUp(email, password);
         if (error) throw error;
-        if (res && res.session) {
+        if (res && res.session && res.user) {
           closeAuthOverlay();
-          await runCloudSync(true);
-          showToast('Account created & synced!', 'success');
+          await activateUserContext(res.user, { showFeedback: true });
+          showToast('Account created & isolated workspace ready!', 'success');
         } else {
           $('authSuccess').textContent = 'Account created! Check your email to confirm, then Sign In.';
           $('authSuccess').classList.remove('hidden');
           setAuthMode('signin');
         }
       } else {
-        const { error } = await SYNC.signIn(email, password);
+        const { data: res, error } = await SYNC.signIn(email, password);
         if (error) throw error;
         closeAuthOverlay();
-        await runCloudSync(true);
-        showToast('Signed in & synced!', 'success');
+        await activateUserContext(res.user, { showFeedback: true });
+        showToast(`Signed in as ${res.user.email}.`, 'success');
       }
     } catch (err) {
       $('authError').textContent = err.message || 'Authentication failed.';
@@ -2269,34 +2348,20 @@
     $('authTabSignUp').addEventListener('click', () => setAuthMode('signup'));
     $('authForgotBtn').addEventListener('click', () => setAuthMode(ui.authMode === 'forgot' ? 'signin' : 'forgot'));
     $('authLocalBtn').addEventListener('click', closeAuthOverlay);
-    $('authOpenSettingsBtn').addEventListener('click', () => {
-      closeAuthOverlay();
-      navigateTo('settings');
-      $('cloudConfigDetails').open = true;
-    });
     $('authForm').addEventListener('submit', handleAuthSubmit);
 
     // Settings Cloud Sync controls
     $('cloudSyncNowBtn').addEventListener('click', () => runCloudSync(true));
     $('cloudSignOutBtn').addEventListener('click', async () => {
+      const prevEmail = SYNC && SYNC.getCurrentUser() ? SYNC.getCurrentUser().email : '';
+      if (syncTimer) {
+        clearTimeout(syncTimer);
+        syncTimer = null;
+      }
       if (SYNC) await SYNC.signOut();
-      render();
-      showToast('Signed out. Your local copy remains safe.');
-    });
-    $('cloudConfigForm').addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const url = $('cfgSupabaseUrl').value.trim();
-      const key = $('cfgSupabaseKey').value.trim();
-      if (!url || !key) { showToast('Enter both Project URL and Anon Key.', 'error'); return; }
-      const res = await SYNC.saveConfig(url, key);
-      render();
-      if (res.ready) showToast('Supabase connected! You can now sign in.', 'success');
-      else showToast(res.reason === 'library' ? 'Saved! Go online to connect Supabase.' : 'Invalid Supabase URL or key.', 'error');
-    });
-    $('cfgClearSupabaseBtn').addEventListener('click', () => {
-      SYNC.saveConfig('', '');
-      render();
-      showToast('Disconnected from Supabase.');
+      await activateUserContext(null);
+      openAuthOverlay('signin');
+      showToast(prevEmail ? `Signed out of ${prevEmail}.` : 'Signed out safely.');
     });
 
     // Auto-sync when device reconnects to internet
@@ -2558,9 +2623,11 @@
   // --- Boot ---
 
   function boot() {
-    data = C.loadData();
+    // Start cleanly in guest/local namespace; never load another user's cached records
+    C.setActiveUser(null);
+    data = C.loadData(null);
     if (!Array.isArray(data.reminders)) data.reminders = [];
-    settings = C.loadSettings();
+    settings = C.loadSettings(null);
     populateStaticSelects();
     bindEvents();
 
@@ -2584,26 +2651,26 @@
       showToast('Warning: some saved data could not be parsed.', 'error');
     }
 
-    // Initialize Supabase Cloud Sync non-blockingly once deferred script is ready
+    // Initialize Supabase Auth & isolated per-user sync non-blockingly
     if (SYNC) {
       SYNC.setListeners({
         onAuthChange: (user) => {
-          if (user) runCloudSync(false);
-          else render();
+          activateUserContext(user, { force: true });
         },
         onSyncStatus: (st) => {
           syncState = st;
           updateSyncPillUI();
           if (ui.activeView === 'settings') renderSettings();
         },
-        onRemoteData: () => {
+        onRemoteData: (targetUserId) => {
+          if (targetUserId && targetUserId !== C.getActiveUserId()) return;
           runCloudSync(false);
         },
       });
       setTimeout(async () => {
         const res = await SYNC.initClient();
         if (res.ready && res.user) {
-          runCloudSync(false);
+          await activateUserContext(res.user);
         }
       }, 150);
     }

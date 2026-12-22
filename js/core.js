@@ -5,7 +5,89 @@
   const STORAGE_KEY = 'pennywise_loan_tracker_v1';
   const SETTINGS_KEY = 'pennywise_settings_v1';
   const SNAPSHOT_KEY = 'pennywise_pre_import_backup_v1';
+  const GUEST_DATA_KEY = 'pennywise_guest_data_v1';
+  const GUEST_SETTINGS_KEY = 'pennywise_guest_settings_v1';
+  const GUEST_SNAPSHOT_KEY = 'pennywise_guest_snapshot_v1';
+  const LEGACY_OWNER_KEY = 'pennywise_legacy_owner_v1';
   const EPS = 0.005;
+
+  // Currently active authenticated user ID (null = guest/local mode)
+  let activeUserId = null;
+
+  function setActiveUser(userId) {
+    activeUserId = userId ? String(userId).trim() : null;
+  }
+
+  function getActiveUserId() {
+    return activeUserId;
+  }
+
+  function getScopedKeys(userIdOverride) {
+    const uid = userIdOverride !== undefined ? (userIdOverride ? String(userIdOverride).trim() : null) : activeUserId;
+    if (uid) {
+      return {
+        data: `pennywise_u_${uid}_data`,
+        settings: `pennywise_u_${uid}_settings`,
+        snapshot: `pennywise_u_${uid}_snapshot`,
+      };
+    }
+    return {
+      data: GUEST_DATA_KEY,
+      settings: GUEST_SETTINGS_KEY,
+      snapshot: GUEST_SNAPSHOT_KEY,
+    };
+  }
+
+  /**
+   * Migrates pre-isolation unscoped legacy data ONCE into the first authenticated
+   * account that owns it, then removes the unscoped legacy keys so no subsequent
+   * account (or signed-out guest view) can ever see them.
+   */
+  function migrateLegacyDataToUser(userId) {
+    if (!userId) return false;
+    try {
+      const targetKeys = getScopedKeys(userId);
+      const alreadyHasScoped = global.localStorage.getItem(targetKeys.data) !== null;
+      const legacyRaw = global.localStorage.getItem(STORAGE_KEY);
+      const legacySettingsRaw = global.localStorage.getItem(SETTINGS_KEY);
+      const legacyOwner = global.localStorage.getItem(LEGACY_OWNER_KEY);
+
+      if (!legacyRaw && !legacySettingsRaw) return false;
+
+      // Only the very first user (or previously recorded owner) may claim legacy data
+      if (legacyOwner && legacyOwner !== userId) {
+        return false;
+      }
+
+      if (!alreadyHasScoped && legacyRaw) {
+        global.localStorage.setItem(targetKeys.data, legacyRaw);
+      }
+      if (global.localStorage.getItem(targetKeys.settings) === null && legacySettingsRaw) {
+        global.localStorage.setItem(targetKeys.settings, legacySettingsRaw);
+      }
+
+      global.localStorage.setItem(LEGACY_OWNER_KEY, userId);
+      // Clear unscoped global keys so signing out or switching to Account B never exposes Account A's data
+      global.localStorage.removeItem(STORAGE_KEY);
+      global.localStorage.removeItem(SETTINGS_KEY);
+      global.localStorage.removeItem(SNAPSHOT_KEY);
+      return true;
+    } catch (err) {
+      console.error('PennyWise: legacy migration error:', err);
+      return false;
+    }
+  }
+
+  function hasLegacyUnclaimedData() {
+    try {
+      return (
+        global.localStorage.getItem(STORAGE_KEY) !== null &&
+        !global.localStorage.getItem(LEGACY_OWNER_KEY)
+      );
+    } catch {
+      return false;
+    }
+  }
 
   const CATEGORIES = ['Personal', 'Business', 'Emergency', 'Family', 'Travel', 'Education', 'Other'];
   const PAYMENT_METHODS = ['UPI', 'Cash', 'Bank Transfer', 'Cheque', 'Other'];
@@ -367,9 +449,10 @@
     };
   }
 
-  function loadData() {
+  function loadData(userIdOverride) {
     try {
-      const raw = global.localStorage.getItem(STORAGE_KEY);
+      const keys = getScopedKeys(userIdOverride);
+      const raw = global.localStorage.getItem(keys.data);
       if (!raw) return { loans: [], payments: [], reminders: [] };
       const parsed = JSON.parse(raw);
       const loans = Array.isArray(parsed && parsed.loans) ? parsed.loans.map(normalizeLoan).filter(Boolean) : [];
@@ -382,16 +465,19 @@
     }
   }
 
-  function saveData(data) {
+  function saveData(data, userIdOverride) {
     try {
+      const uid = userIdOverride !== undefined ? (userIdOverride ? String(userIdOverride).trim() : null) : activeUserId;
+      const keys = getScopedKeys(uid);
       const payload = {
-        schemaVersion: 3,
+        schemaVersion: 4,
+        ownerId: uid || 'guest',
         updatedAt: new Date().toISOString(),
         loans: data.loans || [],
         payments: data.payments || [],
         reminders: data.reminders || [],
       };
-      global.localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+      global.localStorage.setItem(keys.data, JSON.stringify(payload));
       return true;
     } catch (err) {
       console.error('PennyWise: failed to save data:', err);
@@ -399,9 +485,10 @@
     }
   }
 
-  function loadSettings() {
+  function loadSettings(userIdOverride) {
     try {
-      const raw = global.localStorage.getItem(SETTINGS_KEY);
+      const keys = getScopedKeys(userIdOverride);
+      const raw = global.localStorage.getItem(keys.settings);
       if (!raw) return normalizeSettings(null);
       return normalizeSettings(JSON.parse(raw));
     } catch (err) {
@@ -410,9 +497,10 @@
     }
   }
 
-  function saveSettings(settings) {
+  function saveSettings(settings, userIdOverride) {
     try {
-      global.localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+      const keys = getScopedKeys(userIdOverride);
+      global.localStorage.setItem(keys.settings, JSON.stringify(settings));
       return true;
     } catch (err) {
       console.error('PennyWise: failed to save settings:', err);
@@ -420,10 +508,11 @@
     }
   }
 
-  function savePreImportSnapshot(data, settings) {
+  function savePreImportSnapshot(data, settings, userIdOverride) {
     try {
+      const keys = getScopedKeys(userIdOverride);
       global.localStorage.setItem(
-        SNAPSHOT_KEY,
+        keys.snapshot,
         JSON.stringify({
           savedAt: new Date().toISOString(),
           loans: data.loans || [],
@@ -438,9 +527,10 @@
     }
   }
 
-  function loadPreImportSnapshot() {
+  function loadPreImportSnapshot(userIdOverride) {
     try {
-      const raw = global.localStorage.getItem(SNAPSHOT_KEY);
+      const keys = getScopedKeys(userIdOverride);
+      const raw = global.localStorage.getItem(keys.snapshot);
       if (!raw) return null;
       const parsed = JSON.parse(raw);
       if (!parsed || !Array.isArray(parsed.loans) || !Array.isArray(parsed.payments)) return null;
@@ -450,9 +540,10 @@
     }
   }
 
-  function clearPreImportSnapshot() {
+  function clearPreImportSnapshot(userIdOverride) {
     try {
-      global.localStorage.removeItem(SNAPSHOT_KEY);
+      const keys = getScopedKeys(userIdOverride);
+      global.localStorage.removeItem(keys.snapshot);
     } catch {
       // ignore
     }
@@ -1157,7 +1248,16 @@
     STORAGE_KEY,
     SETTINGS_KEY,
     SNAPSHOT_KEY,
+    GUEST_DATA_KEY,
+    GUEST_SETTINGS_KEY,
+    GUEST_SNAPSHOT_KEY,
+    LEGACY_OWNER_KEY,
     EPS,
+    setActiveUser,
+    getActiveUserId,
+    getScopedKeys,
+    migrateLegacyDataToUser,
+    hasLegacyUnclaimedData,
     CATEGORIES,
     PAYMENT_METHODS,
     DEFAULT_SETTINGS,

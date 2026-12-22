@@ -52,12 +52,6 @@
         <button type="button" class="link-btn" id="authForgotBtn">Forgot password?</button>
         <button type="button" class="link-btn" id="authLocalBtn">Continue in Local Mode</button>
       </div>
-
-      <div class="auth-setup-note hidden" id="authSetupNote">
-        <strong>Cloud sync not connected yet.</strong> Add your free Supabase Project URL &amp; Anon Key in
-        <button type="button" class="link-btn" id="authOpenSettingsBtn">Settings → Cloud Sync</button>
-        to activate email login &amp; live phone↔laptop sync.
-      </div>
     </div>
   </div>
 
@@ -763,31 +757,10 @@
                 <div class="cloud-account-row" id="cloudSignedOutBox">
                   <div>
                     <strong id="cloudOutHeading">Sign in to enable live sync</strong>
-                    <div class="text-muted" style="font-size:0.78rem;" id="cloudOutSub">Changes sync instantly across your laptop and phone via Supabase Auth &amp; Postgres RLS.</div>
+                    <div class="text-muted" style="font-size:0.78rem;" id="cloudOutSub">Each account keeps its own private, isolated loans, payments, reminders &amp; settings synced across devices.</div>
                   </div>
                   <button type="button" class="btn btn-primary btn-sm" id="openAuthModalBtn">Sign In / Sign Up</button>
                 </div>
-
-                <details class="cloud-config-details" id="cloudConfigDetails">
-                  <summary>Supabase Connection Setup (free tier)</summary>
-                  <form class="cloud-config-form" id="cloudConfigForm">
-                    <p class="help-note">Paste your free Supabase <strong>Project URL</strong> and public <strong>anon / publishable key</strong> (never use a <code>service_role</code> key). Run <code>supabase/schema.sql</code> once in Supabase SQL Editor.</p>
-                    <div class="form-row">
-                      <div class="form-group">
-                        <label for="cfgSupabaseUrl">Project URL</label>
-                        <input type="url" id="cfgSupabaseUrl" placeholder="https://xyzcompany.supabase.co" />
-                      </div>
-                      <div class="form-group">
-                        <label for="cfgSupabaseKey">Anon / Publishable Key</label>
-                        <input type="password" id="cfgSupabaseKey" placeholder="eyJhbGciOi..." autocomplete="off" />
-                      </div>
-                    </div>
-                    <div class="security-btn-row">
-                      <button type="submit" class="btn btn-secondary btn-sm">Save Connection</button>
-                      <button type="button" class="btn btn-ghost btn-sm text-danger" id="cfgClearSupabaseBtn">Disconnect</button>
-                    </div>
-                  </form>
-                </details>
               </div>
             </article>
 
