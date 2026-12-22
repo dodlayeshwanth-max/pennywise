@@ -1154,10 +1154,11 @@
   // --- VIEW 6: SETTINGS ---
 
   function renderSettings() {
-    // MySQL Sync & Account card
+    // Cloud Sync & Account card
     const user = SYNC ? SYNC.getCurrentUser() : null;
-    const cfg = SYNC ? SYNC.getConfig() : { apiUrl: '' };
-    $('cfgApiUrl').value = cfg.apiUrl || '';
+    const cfg = SYNC ? SYNC.getConfig() : { url: '', anonKey: '' };
+    $('cfgSupabaseUrl').value = cfg.url || '';
+    $('cfgSupabaseKey').value = cfg.anonKey || '';
 
     const cloudBadge = $('cloudStatusBadge');
     $('cloudSignedInBox').classList.toggle('hidden', !user);
@@ -1173,12 +1174,12 @@
       cloudBadge.textContent = 'Signed out';
       cloudBadge.className = 'status-badge badge-due-soon';
       $('cloudOutHeading').textContent = 'Sign in with your email to sync';
-      $('cloudOutSub').textContent = `Connected to ${cfg.apiUrl} — sign in or create your account.`;
+      $('cloudOutSub').textContent = 'Supabase is connected — sign in or create your account to sync laptop & phone.';
     } else {
       cloudBadge.textContent = 'Local only';
       cloudBadge.className = 'status-badge badge-settled';
-      $('cloudOutHeading').textContent = 'Connect your MySQL API server';
-      $('cloudOutSub').textContent = 'Enter your Express + MySQL API URL below to enable Email Login and phone↔laptop sync.';
+      $('cloudOutHeading').textContent = 'Connect free Supabase for live sync';
+      $('cloudOutSub').textContent = 'Add your Project URL & Anon Key below to enable real Email Login and phone↔laptop sync.';
     }
 
     $('setLenderName').value = settings.lenderName;
@@ -1977,7 +1978,7 @@
     if (!email) { $('authError').textContent = 'Please enter your email address.'; return; }
     if (ui.authMode !== 'forgot' && password.length < 6) { $('authError').textContent = 'Password must be at least 6 characters.'; return; }
     if (!SYNC || !SYNC.isConfigured()) {
-      $('authError').textContent = 'Enter your MySQL API Server URL in Settings → Account & MySQL Sync first.';
+      $('authError').textContent = 'Configure Supabase URL & Anon Key in Settings → Cloud Sync first.';
       $('authSetupNote').classList.remove('hidden');
       return;
     }
@@ -2284,28 +2285,18 @@
     });
     $('cloudConfigForm').addEventListener('submit', async (e) => {
       e.preventDefault();
-      const apiUrl = $('cfgApiUrl').value.trim();
-      if (!apiUrl || !/^https?:\/\//i.test(apiUrl)) {
-        showToast('Enter a valid URL starting with http:// or https://', 'error');
-        return;
-      }
-      await SYNC.saveConfig(apiUrl);
+      const url = $('cfgSupabaseUrl').value.trim();
+      const key = $('cfgSupabaseKey').value.trim();
+      if (!url || !key) { showToast('Enter both Project URL and Anon Key.', 'error'); return; }
+      const res = await SYNC.saveConfig(url, key);
       render();
-      const health = await SYNC.testConnection();
-      if (health.ok) showToast('Connected to MySQL API server!', 'success');
-      else showToast(`Saved URL, but server check failed: ${health.error}`, 'error');
+      if (res.ready) showToast('Supabase connected! You can now sign in.', 'success');
+      else showToast(res.reason === 'library' ? 'Saved! Go online to connect Supabase.' : 'Invalid Supabase URL or key.', 'error');
     });
-    $('cfgTestConnBtn').addEventListener('click', async () => {
-      const apiUrl = $('cfgApiUrl').value.trim();
-      if (apiUrl) await SYNC.saveConfig(apiUrl);
-      const health = await SYNC.testConnection();
-      if (health.ok) showToast('MySQL API & database are online!', 'success');
-      else showToast(`Connection failed: ${health.error}`, 'error');
-    });
-    $('cfgClearApiBtn').addEventListener('click', () => {
-      SYNC.saveConfig('');
+    $('cfgClearSupabaseBtn').addEventListener('click', () => {
+      SYNC.saveConfig('', '');
       render();
-      showToast('Disconnected from MySQL API server.');
+      showToast('Disconnected from Supabase.');
     });
 
     // Auto-sync when device reconnects to internet

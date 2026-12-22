@@ -1,18 +1,15 @@
-/* PennyWise v4 — MySQL REST API Email Auth & Cross-Device Sync Client */
+/* PennyWise v3 — Supabase Email Auth & Real-Time Cross-Device Sync Engine */
 (function (global) {
   'use strict';
 
-  const API_CONFIG_KEY = 'pennywise_mysql_api_config_v1';
-  const SESSION_KEY = 'pennywise_mysql_session_v1';
+  const CLOUD_CONFIG_KEY = 'pennywise_cloud_config_v1';
   const PENDING_QUEUE_KEY = 'pennywise_sync_queue_v1';
   const LAST_SYNC_KEY = 'pennywise_last_sync_v1';
-  const POLL_INTERVAL_MS = 30000;
 
+  let client = null;
   let currentUser = null;
-  let authToken = '';
+  let realtimeChannel = null;
   let syncInFlight = false;
-  let pollTimer = null;
-
   let listeners = {
     onAuthChange: () => {},
     onSyncStatus: () => {},
@@ -23,64 +20,56 @@
     const fileCfg = (global.PW && global.PW.cloudConfig) || {};
     let stored = {};
     try {
-      const raw = global.localStorage.getItem(API_CONFIG_KEY);
+      const raw = global.localStorage.getItem(CLOUD_CONFIG_KEY);
       if (raw) stored = JSON.parse(raw) || {};
     } catch {
       stored = {};
     }
     return {
-      apiUrl: String(stored.apiUrl || fileCfg.apiUrl || '').trim().replace(/\/+$/, ''),
+      url: String(stored.url || fileCfg.url || '').trim().replace(/\/+$/, ''),
+      anonKey: String(stored.anonKey || fileCfg.anonKey || '').trim(),
     };
   }
 
-  function saveConfig(apiUrl) {
-    const cleanUrl = String(apiUrl || '').trim().replace(/\/+$/, '');
+  function saveConfig(url, anonKey) {
+    const cleanUrl = String(url || '').trim().replace(/\/+$/, '');
+    const cleanKey = String(anonKey || '').trim();
     try {
-      if (!cleanUrl) global.localStorage.removeItem(API_CONFIG_KEY);
-      else global.localStorage.setItem(API_CONFIG_KEY, JSON.stringify({ apiUrl: cleanUrl }));
+      if (!cleanUrl && !cleanKey) {
+        global.localStorage.removeItem(CLOUD_CONFIG_KEY);
+      } else {
+        global.localStorage.setItem(CLOUD_CONFIG_KEY, JSON.stringify({ url: cleanUrl, anonKey: cleanKey }));
+      }
     } catch {
       // ignore
     }
+    teardown();
     return initClient();
   }
 
   function isConfigured() {
     const cfg = getConfig();
-    return Boolean(cfg.apiUrl && /^https?:\/\//i.test(cfg.apiUrl));
+    return Boolean(cfg.url && cfg.anonKey && /^https?:\/\//i.test(cfg.url));
   }
 
-  function loadSession() {
-    try {
-      const raw = global.localStorage.getItem(SESSION_KEY);
-      if (!raw) return null;
-      const parsed = JSON.parse(raw);
-      if (parsed && parsed.token && parsed.user && parsed.user.email) return parsed;
-      return null;
-    } catch {
-      return null;
-    }
-  }
-
-  function saveSession(token, user) {
-    authToken = token || '';
-    currentUser = user || null;
-    try {
-      if (authToken && currentUser) {
-        global.localStorage.setItem(SESSION_KEY, JSON.stringify({ token: authToken, user: currentUser }));
-      } else {
-        global.localStorage.removeItem(SESSION_KEY);
-      }
-    } catch {
-      // ignore
-    }
+  function isLibraryLoaded() {
+    return Boolean(global.supabase && typeof global.supabase.createClient === 'function');
   }
 
   function getLastSyncAt() {
-    try { return global.localStorage.getItem(LAST_SYNC_KEY) || null; } catch { return null; }
+    try {
+      return global.localStorage.getItem(LAST_SYNC_KEY) || null;
+    } catch {
+      return null;
+    }
   }
 
   function setLastSyncAt(iso) {
-    try { if (iso) global.localStorage.setItem(LAST_SYNC_KEY, iso); } catch { /* ignore */ }
+    try {
+      if (iso) global.localStorage.setItem(LAST_SYNC_KEY, iso);
+    } catch {
+      // ignore
+    }
   }
 
   function loadQueue() {
@@ -99,20 +88,24 @@
   }
 
   function saveQueue(q) {
-    try { global.localStorage.setItem(PENDING_QUEUE_KEY, JSON.stringify(q)); } catch { /* ignore */ }
+    try {
+      global.localStorage.setItem(PENDING_QUEUE_KEY, JSON.stringify(q));
+    } catch {
+      // ignore
+    }
   }
 
   function markDirty(deleteInfo) {
     const q = loadQueue();
     q.dirty = true;
-    if (deleteInfo && deleteInfo.type === 'loan' && deleteInfo.id && !q.deletedLoans.includes(deleteInfo.id)) {
-      q.deletedLoans.push(deleteInfo.id);
+    if (deleteInfo && deleteInfo.type === 'loan' && deleteInfo.id) {
+      if (!q.deletedLoans.includes(deleteInfo.id)) q.deletedLoans.push(deleteInfo.id);
     }
-    if (deleteInfo && deleteInfo.type === 'payment' && deleteInfo.id && !q.deletedPayments.includes(deleteInfo.id)) {
-      q.deletedPayments.push(deleteInfo.id);
+    if (deleteInfo && deleteInfo.type === 'payment' && deleteInfo.id) {
+      if (!q.deletedPayments.includes(deleteInfo.id)) q.deletedPayments.push(deleteInfo.id);
     }
-    if (deleteInfo && deleteInfo.type === 'reminder' && deleteInfo.id && !q.deletedReminders.includes(deleteInfo.id)) {
-      q.deletedReminders.push(deleteInfo.id);
+    if (deleteInfo && deleteInfo.type === 'reminder' && deleteInfo.id) {
+      if (!q.deletedReminders.includes(deleteInfo.id)) q.deletedReminders.push(deleteInfo.id);
     }
     saveQueue(q);
   }
@@ -121,148 +114,148 @@
     listeners.onSyncStatus({ status, message: message || '', lastSyncAt: getLastSyncAt(), user: currentUser });
   }
 
+  function teardown() {
+    if (realtimeChannel && client) {
+      try { client.removeChannel(realtimeChannel); } catch { /* ignore */ }
+    }
+    realtimeChannel = null;
+    client = null;
+    currentUser = null;
+  }
+
   function setListeners(cbs) {
     listeners = { ...listeners, ...(cbs || {}) };
   }
 
-  function startPolling() {
-    stopPolling();
-    pollTimer = global.setInterval(() => {
-      if (currentUser && authToken && navigator.onLine && !document.hidden) {
-        listeners.onRemoteData();
-      }
-    }, POLL_INTERVAL_MS);
-  }
-
-  function stopPolling() {
-    if (pollTimer) {
-      global.clearInterval(pollTimer);
-      pollTimer = null;
-    }
-  }
-
-  async function apiFetch(endpoint, options) {
-    const cfg = getConfig();
-    if (!cfg.apiUrl) throw new Error('MySQL API Server URL is not configured.');
-    const headers = { 'Content-Type': 'application/json', ...((options && options.headers) || {}) };
-    if (authToken) headers.Authorization = `Bearer ${authToken}`;
-    const res = await fetch(`${cfg.apiUrl}${endpoint}`, {
-      ...options,
-      headers,
-    });
-    const payload = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      const err = new Error(payload.error || `Request failed (${res.status})`);
-      err.status = res.status;
-      throw err;
-    }
-    return payload;
-  }
-
-  async function testConnection() {
-    if (!isConfigured()) return { ok: false, error: 'Enter a valid server URL first.' };
-    try {
-      const res = await apiFetch('/api/health', { method: 'GET' });
-      return { ok: Boolean(res.ok), database: res.database || 'mysql' };
-    } catch (err) {
-      return { ok: false, error: err.message || 'Server unreachable' };
-    }
-  }
-
   async function initClient() {
     if (!isConfigured()) {
-      stopPolling();
       emitStatus('unconfigured', 'Local mode');
       return { ready: false, reason: 'unconfigured' };
     }
-
-    const session = loadSession();
-    if (session) {
-      authToken = session.token;
-      currentUser = session.user;
-      startPolling();
-      emitStatus(navigator.onLine ? 'synced' : 'offline', currentUser.email);
-      // Verify session quietly in background if online
-      if (navigator.onLine) {
-        apiFetch('/api/auth/me', { method: 'GET' })
-          .then((res) => {
-            if (res && res.user) {
-              saveSession(authToken, res.user);
-              emitStatus('synced', res.user.email);
-            }
-          })
-          .catch((err) => {
-            if (err && err.status === 401) {
-              saveSession('', null);
-              stopPolling();
-              listeners.onAuthChange(null);
-              emitStatus('signed-out', 'Session expired');
-            }
-          });
-      }
-      return { ready: true, user: currentUser };
+    if (!isLibraryLoaded()) {
+      emitStatus('offline', navigator.onLine ? 'Cloud library unavailable' : 'Offline');
+      return { ready: false, reason: 'library' };
     }
+    if (client) return { ready: true, user: currentUser };
 
-    stopPolling();
-    emitStatus('signed-out', 'Sign in to sync');
-    return { ready: true, user: null };
+    const cfg = getConfig();
+    try {
+      client = global.supabase.createClient(cfg.url, cfg.anonKey, {
+        auth: {
+          persistSession: true,
+          autoRefreshToken: true,
+          detectSessionInUrl: true,
+        },
+      });
+
+      const { data: sessionData } = await client.auth.getSession();
+      currentUser = sessionData && sessionData.session ? sessionData.session.user : null;
+
+      client.auth.onAuthStateChange((_event, session) => {
+        const nextUser = session ? session.user : null;
+        const changed = (currentUser && currentUser.id) !== (nextUser && nextUser.id);
+        currentUser = nextUser;
+        if (currentUser) {
+          subscribeRealtime();
+          if (changed) listeners.onAuthChange(currentUser);
+          emitStatus(navigator.onLine ? 'synced' : 'offline', currentUser.email);
+        } else {
+          if (realtimeChannel && client) {
+            try { client.removeChannel(realtimeChannel); } catch { /* ignore */ }
+            realtimeChannel = null;
+          }
+          if (changed) listeners.onAuthChange(null);
+          emitStatus('signed-out', 'Sign in to sync');
+        }
+      });
+
+      if (currentUser) {
+        subscribeRealtime();
+        emitStatus(navigator.onLine ? 'synced' : 'offline', currentUser.email);
+      } else {
+        emitStatus('signed-out', 'Sign in to sync');
+      }
+
+      return { ready: true, user: currentUser };
+    } catch (err) {
+      console.error('PennyWise sync init error:', err);
+      client = null;
+      emitStatus('error', err.message || 'Connection error');
+      return { ready: false, reason: 'error', error: err.message };
+    }
   }
 
-  async function signUp(email, password, name) {
-    if (!isConfigured()) return { error: { message: 'Set your MySQL API Server URL in Settings → Account & MySQL Sync first.' } };
+  function subscribeRealtime() {
+    if (!client || !currentUser || realtimeChannel) return;
+    let debounceTimer = null;
+    const schedulePull = () => {
+      if (debounceTimer) clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(() => {
+        if (typeof listeners.onRemoteData === 'function') listeners.onRemoteData();
+      }, 450);
+    };
+
     try {
-      const res = await apiFetch('/api/auth/signup', {
-        method: 'POST',
-        body: JSON.stringify({ email, password, name: name || '' }),
-      });
-      saveSession(res.token, res.user);
-      startPolling();
-      listeners.onAuthChange(res.user);
-      emitStatus('synced', res.user.email);
-      return { data: { session: true, user: res.user }, error: null };
+      realtimeChannel = client
+        .channel(`pw-sync-${currentUser.id}`)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'pw_loans', filter: `user_id=eq.${currentUser.id}` }, schedulePull)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'pw_payments', filter: `user_id=eq.${currentUser.id}` }, schedulePull)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'pw_reminders', filter: `user_id=eq.${currentUser.id}` }, schedulePull)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'pw_settings', filter: `user_id=eq.${currentUser.id}` }, schedulePull)
+        .subscribe();
     } catch (err) {
-      return { data: null, error: { message: err.message } };
+      console.warn('Realtime subscription warning:', err);
     }
+  }
+
+  // --- Auth Actions ---
+
+  async function signUp(email, password) {
+    const res = await initClient();
+    if (!res.ready) return { error: { message: 'Configure your Supabase URL and Anon Key in Settings first.' } };
+    return client.auth.signUp({
+      email: String(email || '').trim(),
+      password: String(password || ''),
+    });
   }
 
   async function signIn(email, password) {
-    if (!isConfigured()) return { error: { message: 'Set your MySQL API Server URL in Settings → Account & MySQL Sync first.' } };
-    try {
-      const res = await apiFetch('/api/auth/login', {
-        method: 'POST',
-        body: JSON.stringify({ email, password }),
-      });
-      saveSession(res.token, res.user);
-      startPolling();
-      listeners.onAuthChange(res.user);
-      emitStatus('synced', res.user.email);
-      return { data: { session: true, user: res.user }, error: null };
-    } catch (err) {
-      return { data: null, error: { message: err.message } };
-    }
+    const res = await initClient();
+    if (!res.ready) return { error: { message: 'Configure your Supabase URL and Anon Key in Settings first.' } };
+    return client.auth.signInWithPassword({
+      email: String(email || '').trim(),
+      password: String(password || ''),
+    });
   }
 
-  async function sendPasswordReset() {
-    return {
-      error: {
-        message: 'Self-hosted MySQL password reset emails require SMTP setup on your server. Change your password while signed in, or update it in MySQL.',
-      },
-    };
+  async function sendPasswordReset(email) {
+    const res = await initClient();
+    if (!res.ready) return { error: { message: 'Configure your Supabase URL and Anon Key in Settings first.' } };
+    return client.auth.resetPasswordForEmail(String(email || '').trim(), {
+      redirectTo: global.location.href.split('#')[0],
+    });
   }
 
   async function signOut() {
-    stopPolling();
-    saveSession('', null);
-    listeners.onAuthChange(null);
+    if (!client) return { error: null };
+    const result = await client.auth.signOut();
+    currentUser = null;
+    if (realtimeChannel) {
+      try { client.removeChannel(realtimeChannel); } catch { /* ignore */ }
+      realtimeChannel = null;
+    }
     emitStatus('signed-out', 'Signed out');
-    return { error: null };
+    return result;
   }
+
+  // --- Sync Merge & Push/Pull ---
 
   function mergeRecordsById(localArr, remoteRows, deletedIds) {
     const deletedSet = new Set(deletedIds || []);
-    const remoteDeleted = new Set();
     const merged = new Map();
 
+    // Seed with remote non-deleted records (keep newest updated_at)
+    const remoteDeleted = new Set();
     (remoteRows || []).forEach((row) => {
       if (row.deleted) {
         remoteDeleted.add(row.id);
@@ -273,14 +266,18 @@
       }
     });
 
+    // Apply local records if newer or absent remotely (and not deleted locally/remotely)
     (localArr || []).forEach((item) => {
       if (!item || !item.id || deletedSet.has(item.id) || remoteDeleted.has(item.id)) return;
       const existing = merged.get(item.id);
-      if (!existing) merged.set(item.id, item);
-      else {
+      if (!existing) {
+        merged.set(item.id, item);
+      } else {
         const localTime = Date.parse(item.updatedAt || item.createdAt || 0) || 0;
         const remoteTime = Date.parse(existing.updatedAt || existing.createdAt || 0) || 0;
-        if (localTime > remoteTime) merged.set(item.id, item);
+        if (localTime > remoteTime) {
+          merged.set(item.id, item);
+        }
       }
     });
 
@@ -290,12 +287,13 @@
   function sanitizeSettingsForCloud(settings) {
     if (!settings || typeof settings !== 'object') return {};
     const copy = { ...settings };
-    delete copy.security; // Never send local device PIN hash to server
+    // Never store device PIN hash/salt in cloud
+    delete copy.security;
     return copy;
   }
 
   async function syncAll(localData, localSettings) {
-    if (!isConfigured() || !authToken || !currentUser) return { ok: false, reason: 'not-signed-in' };
+    if (!client || !currentUser) return { ok: false, reason: 'not-signed-in' };
     if (!navigator.onLine) {
       emitStatus('offline', 'Saved locally (offline)');
       return { ok: false, reason: 'offline' };
@@ -306,44 +304,129 @@
     emitStatus('syncing', 'Syncing…');
 
     try {
+      const userId = currentUser.id;
       const q = loadQueue();
-      const res = await apiFetch('/api/sync', {
-        method: 'POST',
-        body: JSON.stringify({
-          dirty: q.dirty,
-          deletedLoans: q.deletedLoans,
-          deletedPayments: q.deletedPayments,
-          deletedReminders: q.deletedReminders,
-          loans: localData.loans || [],
-          payments: localData.payments || [],
-          reminders: localData.reminders || [],
-          settings: sanitizeSettingsForCloud(localSettings),
-        }),
-      });
 
+      // 1. Replay tombstones (soft deletes) queued locally
+      const nowIso = new Date().toISOString();
+      if (q.deletedLoans.length > 0) {
+        await client.from('pw_loans').upsert(
+          q.deletedLoans.map((id) => ({ id, user_id: userId, data: {}, updated_at: nowIso, deleted: true })),
+          { onConflict: 'user_id,id' }
+        );
+      }
+      if (q.deletedPayments.length > 0) {
+        await client.from('pw_payments').upsert(
+          q.deletedPayments.map((id) => ({ id, user_id: userId, loan_id: '', data: {}, updated_at: nowIso, deleted: true })),
+          { onConflict: 'user_id,id' }
+        );
+      }
+      if (q.deletedReminders.length > 0) {
+        await client.from('pw_reminders').upsert(
+          q.deletedReminders.map((id) => ({ id, user_id: userId, loan_id: '', data: {}, updated_at: nowIso, deleted: true })),
+          { onConflict: 'user_id,id' }
+        );
+      }
+
+      // 2. Pull remote snapshots
+      const [loansRes, paymentsRes, remindersRes, settingsRes] = await Promise.all([
+        client.from('pw_loans').select('id,data,updated_at,deleted').eq('user_id', userId),
+        client.from('pw_payments').select('id,loan_id,data,updated_at,deleted').eq('user_id', userId),
+        client.from('pw_reminders').select('id,loan_id,data,updated_at,deleted').eq('user_id', userId),
+        client.from('pw_settings').select('data,updated_at').eq('user_id', userId).maybeSingle(),
+      ]);
+
+      if (loansRes.error) throw loansRes.error;
+      if (paymentsRes.error) throw paymentsRes.error;
+      if (remindersRes.error) throw remindersRes.error;
+      if (settingsRes.error) throw settingsRes.error;
+
+      // 3. Merge local + remote (last-write-wins by updatedAt)
+      const mergedLoans = mergeRecordsById(localData.loans, loansRes.data, q.deletedLoans);
+      const mergedPayments = mergeRecordsById(localData.payments, paymentsRes.data, q.deletedPayments);
+      const mergedReminders = mergeRecordsById(localData.reminders, remindersRes.data, q.deletedReminders);
+
+      // Merge settings (keep device security PIN strictly local!)
+      let mergedSettings = { ...localSettings };
+      if (settingsRes.data && settingsRes.data.data && !q.dirty) {
+        mergedSettings = { ...localSettings, ...settingsRes.data.data, security: localSettings.security };
+      }
+
+      // 4. Upsert merged records back to Supabase (only when local has additions/dirty state)
+      const pushOps = [];
+      if (mergedLoans.length > 0 && (q.dirty || (loansRes.data || []).length === 0)) {
+        pushOps.push(
+          client.from('pw_loans').upsert(
+            mergedLoans.map((l) => ({
+              id: l.id,
+              user_id: userId,
+              data: l,
+              updated_at: l.updatedAt || nowIso,
+              deleted: false,
+            })),
+            { onConflict: 'user_id,id' }
+          )
+        );
+      }
+      if (mergedPayments.length > 0 && (q.dirty || (paymentsRes.data || []).length === 0)) {
+        pushOps.push(
+          client.from('pw_payments').upsert(
+            mergedPayments.map((p) => ({
+              id: p.id,
+              user_id: userId,
+              loan_id: p.loanId,
+              data: p,
+              updated_at: p.updatedAt || nowIso,
+              deleted: false,
+            })),
+            { onConflict: 'user_id,id' }
+          )
+        );
+      }
+      if (mergedReminders.length > 0 && (q.dirty || (remindersRes.data || []).length === 0)) {
+        pushOps.push(
+          client.from('pw_reminders').upsert(
+            mergedReminders.map((r) => ({
+              id: r.id,
+              user_id: userId,
+              loan_id: r.loanId,
+              data: r,
+              updated_at: r.updatedAt || nowIso,
+              deleted: false,
+            })),
+            { onConflict: 'user_id,id' }
+          )
+        );
+      }
+      if (q.dirty || !settingsRes.data) {
+        pushOps.push(
+          client.from('pw_settings').upsert(
+            { user_id: userId, data: sanitizeSettingsForCloud(mergedSettings), updated_at: nowIso },
+            { onConflict: 'user_id' }
+          )
+        );
+      }
+
+      if (pushOps.length > 0) {
+        const results = await Promise.all(pushOps);
+        const failed = results.find((r) => r && r.error);
+        if (failed) throw failed.error;
+      }
+
+      // Clear pending queue & update sync timestamp
       saveQueue({ dirty: false, deletedLoans: [], deletedPayments: [], deletedReminders: [] });
-      const syncedAt = res.syncedAt || new Date().toISOString();
-      setLastSyncAt(syncedAt);
+      setLastSyncAt(nowIso);
       emitStatus('synced', `Synced · ${currentUser.email}`);
 
       return {
         ok: true,
-        data: {
-          loans: Array.isArray(res.loans) ? res.loans : localData.loans,
-          payments: Array.isArray(res.payments) ? res.payments : localData.payments,
-          reminders: Array.isArray(res.reminders) ? res.reminders : localData.reminders,
-        },
-        settings: res.settings ? { ...localSettings, ...res.settings, security: localSettings.security } : localSettings,
-        lastSyncAt: syncedAt,
+        data: { loans: mergedLoans, payments: mergedPayments, reminders: mergedReminders },
+        settings: mergedSettings,
+        lastSyncAt: nowIso,
       };
     } catch (err) {
-      if (err && err.status === 401) {
-        saveSession('', null);
-        stopPolling();
-        emitStatus('signed-out', 'Session expired');
-      } else {
-        emitStatus('error', err.message || 'Sync failed');
-      }
+      console.error('PennyWise sync error:', err);
+      emitStatus('error', err.message || 'Sync failed');
       return { ok: false, reason: 'error', error: err.message };
     } finally {
       syncInFlight = false;
@@ -355,7 +438,7 @@
     getConfig,
     saveConfig,
     isConfigured,
-    testConnection,
+    isLibraryLoaded,
     getCurrentUser: () => currentUser,
     getLastSyncAt,
     markDirty,
