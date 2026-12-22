@@ -264,6 +264,7 @@
   function mergeRecordsById(localArr, remoteRows, deletedIds) {
     const deletedSet = new Set(deletedIds || []);
     const merged = new Map();
+    const conflicts = [];
 
     const remoteDeleted = new Set();
     (remoteRows || []).forEach((row) => {
@@ -284,11 +285,92 @@
       } else {
         const localTime = Date.parse(item.updatedAt || item.createdAt || 0) || 0;
         const remoteTime = Date.parse(existing.updatedAt || existing.createdAt || 0) || 0;
-        if (localTime > remoteTime) merged.set(item.id, item);
+        const localVer = Number(item.version) || 1;
+        const remoteVer = Number(existing.version) || 1;
+
+        if (localTime === remoteTime && localVer === remoteVer) {
+          return;
+        }
+
+        // Intelligent field-level merge: preserve non-conflicting changes from both devices
+        const winner = localTime > remoteTime ? item : localTime < remoteTime ? existing : (localVer >= remoteVer ? item : existing);
+        const loser = winner === item ? existing : item;
+        const combined = { ...loser, ...winner };
+        const changedFields = [];
+
+        Object.keys(loser).forEach((k) => {
+          if (['id', 'updatedAt', 'createdAt', 'version'].includes(k)) return;
+          if (JSON.stringify(loser[k]) !== JSON.stringify(winner[k])) {
+            changedFields.push(k);
+          }
+        });
+
+        combined.version = Math.max(localVer, remoteVer) + (changedFields.length > 0 && localTime !== remoteTime ? 1 : 0);
+        if (changedFields.length > 0 && localVer === remoteVer && localTime !== remoteTime) {
+          conflicts.push({ id: item.id, fields: changedFields, resolvedAt: new Date().toISOString() });
+        }
+        merged.set(item.id, combined);
       }
     });
 
-    return Array.from(merged.values());
+    const arr = Array.from(merged.values());
+    arr._conflicts = conflicts;
+    return arr;
+  }
+
+  // --- Optional Borrower Portal Link API (requires supabase/migrations/v5_upgrade.sql) ---
+
+  async function createPortalLink(loanId, expiresDays, loanSnapshot) {
+    if (!client || !currentUser) return { ok: false, error: 'Sign in first to create shareable Borrower Portal links.' };
+    const tokenBytes = new Uint8Array(24);
+    global.crypto.getRandomValues(tokenBytes);
+    const token = Array.from(tokenBytes).map((b) => b.toString(16).padStart(2, '0')).join('');
+    const expiresAt = expiresDays > 0 ? new Date(Date.now() + expiresDays * 86400000).toISOString() : null;
+    const { data, error } = await client
+      .from('pw_portal_links')
+      .insert({
+        user_id: currentUser.id,
+        loan_id: loanId,
+        token,
+        snapshot: loanSnapshot || {},
+        expires_at: expiresAt,
+        revoked: false,
+      })
+      .select('id,loan_id,token,expires_at,revoked,created_at')
+      .single();
+    if (error) return { ok: false, error: error.message };
+    return { ok: true, link: data };
+  }
+
+  async function listPortalLinks(loanId) {
+    if (!client || !currentUser) return { ok: false, links: [] };
+    let query = client.from('pw_portal_links').select('id,loan_id,token,expires_at,revoked,created_at').eq('user_id', currentUser.id);
+    if (loanId) query = query.eq('loan_id', loanId);
+    const { data, error } = await query.order('created_at', { ascending: false });
+    if (error) return { ok: false, error: error.message, links: [] };
+    return { ok: true, links: data || [] };
+  }
+
+  async function revokePortalLink(linkId) {
+    if (!client || !currentUser) return { ok: false, error: 'Not signed in.' };
+    const { error } = await client
+      .from('pw_portal_links')
+      .update({ revoked: true })
+      .eq('id', linkId)
+      .eq('user_id', currentUser.id);
+    if (error) return { ok: false, error: error.message };
+    return { ok: true };
+  }
+
+  async function savePushSubscription(subJson) {
+    if (!client || !currentUser || !subJson) return { ok: false };
+    const { error } = await client
+      .from('pw_push_subscriptions')
+      .upsert(
+        { user_id: currentUser.id, endpoint: subJson.endpoint, subscription: subJson, updated_at: new Date().toISOString() },
+        { onConflict: 'user_id,endpoint' }
+      );
+    return { ok: !error, error: error ? error.message : null };
   }
 
   function sanitizeSettingsForCloud(settings) {
@@ -439,6 +521,10 @@
         ok: true,
         userId,
         data: { loans: mergedLoans, payments: mergedPayments, reminders: mergedReminders },
+        conflicts: [
+          ...(mergedLoans._conflicts || []).map((c) => ({ ...c, entityType: 'loan' })),
+          ...(mergedPayments._conflicts || []).map((c) => ({ ...c, entityType: 'payment' })),
+        ],
         settings: mergedSettings,
         lastSyncAt: nowIso,
       };
@@ -468,5 +554,9 @@
     signOut,
     syncAll,
     mergeRecordsById,
+    createPortalLink,
+    listPortalLinks,
+    revokePortalLink,
+    savePushSubscription,
   };
 })(window);

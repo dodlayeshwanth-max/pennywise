@@ -1,7 +1,8 @@
-const CACHE_NAME = 'pennywise-cache-v9';
+const CACHE_NAME = 'pennywise-cache-v10';
 const APP_ASSETS = [
   './',
   './index.html',
+  './borrower.html',
   './styles.css',
   './js/config.js',
   './js/core.js',
@@ -48,16 +49,18 @@ self.addEventListener('fetch', (event) => {
 
   // Network-first for HTML navigations so updates ship immediately, with offline cache fallback
   if (isNavigation) {
+    const isPortal = url.pathname.endsWith('/borrower.html');
+    const fallbackKey = isPortal ? './borrower.html' : './index.html';
     event.respondWith(
       fetch(event.request)
         .then((response) => {
-          if (response && response.status === 200) {
+          if (response && response.status === 200 && !isPortal) {
             const copy = response.clone();
             caches.open(CACHE_NAME).then((cache) => cache.put('./index.html', copy));
           }
           return response;
         })
-        .catch(() => caches.match('./index.html'))
+        .catch(() => caches.match(fallbackKey))
     );
     return;
   }
@@ -76,6 +79,43 @@ self.addEventListener('fetch', (event) => {
         .catch(() => cached);
 
       return cached || fetchPromise;
+    })
+  );
+});
+
+// Real Web Push notifications (works even when the app/tab is closed)
+self.addEventListener('push', (event) => {
+  let payload = { title: 'PennyWise Reminder', body: 'You have upcoming or overdue loan payments.', url: './#automations' };
+  if (event.data) {
+    try {
+      const parsed = event.data.json();
+      payload = { ...payload, ...parsed };
+    } catch {
+      payload.body = event.data.text() || payload.body;
+    }
+  }
+  event.waitUntil(
+    self.registration.showNotification(payload.title, {
+      body: payload.body,
+      icon: './icon-192.png',
+      badge: './favicon-32.png',
+      data: { url: payload.url || './#automations' },
+    })
+  );
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const targetUrl = (event.notification.data && event.notification.data.url) || './#automations';
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientsList) => {
+      for (const client of clientsList) {
+        if ('focus' in client) {
+          client.navigate(targetUrl).catch(() => {});
+          return client.focus();
+        }
+      }
+      return self.clients.openWindow(targetUrl);
     })
   );
 });

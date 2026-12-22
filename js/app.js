@@ -17,7 +17,7 @@
     settings: 'Settings',
   };
 
-  let data = { loans: [], payments: [], reminders: [] };
+  let data = { loans: [], payments: [], reminders: [], trash: { loans: [], payments: [] }, auditLog: [] };
   let settings = C.normalizeSettings(null);
   let syncState = { status: 'unconfigured', message: 'Local', lastSyncAt: null, user: null };
   let syncTimer = null;
@@ -35,6 +35,7 @@
     histSearch: '',
     analyticsMonths: 6,
     paymentType: 'interest',
+    trashTab: 'loans',
     detailsLoanId: null,
     reminderLoanId: null,
     reminderTone: 'friendly',
@@ -48,6 +49,39 @@
     browserNotifSentKey: '',
   };
 
+  function ensureV5Containers() {
+    if (!Array.isArray(data.reminders)) data.reminders = [];
+    if (!data.trash || typeof data.trash !== 'object') data.trash = { loans: [], payments: [] };
+    if (!Array.isArray(data.trash.loans)) data.trash.loans = [];
+    if (!Array.isArray(data.trash.payments)) data.trash.payments = [];
+    if (!Array.isArray(data.auditLog)) data.auditLog = [];
+  }
+
+  function logAudit(action, entityType, entityId, summary, details) {
+    ensureV5Containers();
+    data.auditLog = C.appendAudit(data.auditLog, action, entityType, entityId, summary, details);
+  }
+
+  function getTrashTotalCount() {
+    ensureV5Containers();
+    return data.trash.loans.length + data.trash.payments.length;
+  }
+
+  function modeLabel(mode) {
+    switch (mode) {
+      case 'flat': return 'Flat';
+      case 'daily': return 'Daily';
+      case 'compound': return 'Compound';
+      case 'emi': return 'EMI';
+      default: return 'Simple';
+    }
+  }
+
+  function fmtLoanMoney(amount, loan, allowCompact) {
+    const code = (loan && loan.currency) || 'INR';
+    return C.formatMoneyCurrency(amount, code, allowCompact && settings.compactNumbers ? { compact: true } : null);
+  }
+
   const $ = (id) => document.getElementById(id);
 
   // Reusable crisp icons
@@ -60,6 +94,7 @@
     cal: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"></rect><line x1="16" y1="2" x2="16" y2="6"></line><line x1="8" y1="2" x2="8" y2="6"></line><line x1="3" y1="10" x2="21" y2="10"></line></svg>`,
     check: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"></path><polyline points="22 4 12 14.01 9 11.01"></polyline></svg>`,
     eye: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>`,
+    reverse: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="1 4 1 10 7 10"></polyline><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"></path></svg>`,
   };
 
   function fmtMoney(amount, allowCompact) {
@@ -101,7 +136,7 @@
       clearTimeout(syncTimer);
       syncTimer = null;
     }
-    data = { loans: [], payments: [], reminders: [] };
+    data = { loans: [], payments: [], reminders: [], trash: { loans: [], payments: [] }, auditLog: [] };
     settings = C.normalizeSettings(null);
     clearTransientUI();
     hideLockScreen();
@@ -121,7 +156,7 @@
       C.migrateLegacyDataToUser(nextUid);
       C.setActiveUser(nextUid);
       data = C.loadData(nextUid);
-      if (!Array.isArray(data.reminders)) data.reminders = [];
+      ensureV5Containers();
       settings = C.loadSettings(nextUid);
       render();
       if (settings.security.pinEnabled) {
@@ -131,7 +166,7 @@
     } else {
       C.setActiveUser(null);
       data = C.loadData(null);
-      if (!Array.isArray(data.reminders)) data.reminders = [];
+      ensureV5Containers();
       settings = C.loadSettings(null);
       render();
       if (settings.security.pinEnabled) {
@@ -179,10 +214,27 @@
     if (C.getActiveUserId() !== requestUid) return;
 
     if (res.ok && res.data) {
+      ensureV5Containers();
+      const prevTrash = data.trash;
+      let nextAudit = data.auditLog;
+      if (Array.isArray(res.conflicts) && res.conflicts.length > 0) {
+        res.conflicts.forEach((cf) => {
+          nextAudit = C.appendAudit(
+            nextAudit,
+            'conflict_resolved',
+            cf.entityType || 'sync',
+            cf.id || '',
+            `Merged concurrent edits on ${cf.entityType || 'record'} (${(cf.fields || []).join(', ')})`,
+            cf
+          );
+        });
+      }
       data = {
         loans: res.data.loans.map(C.normalizeLoan).filter(Boolean),
         payments: res.data.payments.map(C.normalizePayment).filter(Boolean),
         reminders: res.data.reminders.map(C.normalizeReminder).filter(Boolean),
+        trash: prevTrash,
+        auditLog: nextAudit,
       };
       C.saveData(data, requestUid);
       if (res.settings) {
@@ -190,7 +242,11 @@
         C.saveSettings(settings, requestUid);
       }
       render();
-      if (showFeedback) showToast('All devices synced!', 'success');
+      if (Array.isArray(res.conflicts) && res.conflicts.length > 0) {
+        showToast(`Resolved ${res.conflicts.length} concurrent edit(s) using field-level merge.`, 'success');
+      } else if (showFeedback) {
+        showToast('All devices synced!', 'success');
+      }
     } else if (showFeedback && res.error) {
       showToast(`Sync failed: ${res.error}`, 'error');
     }
@@ -495,17 +551,20 @@
               const loan = loanMap.get(p.loanId);
               const name = loan ? loan.friendName : 'Deleted loan';
               const isInt = p.type === 'interest';
+              const isPen = p.type === 'penalty';
+              const pillCls = p.reversed ? 'type-reversed' : isPen ? 'type-penalty' : isInt ? 'type-interest' : 'type-principal';
+              const pillLbl = p.reversed ? 'Rev' : isPen ? 'Pen' : isInt ? 'Int' : 'Prin';
               return `
-                <div class="feed-row">
+                <div class="feed-row ${p.reversed ? 'row-reversed' : ''}">
                   <div class="feed-left">
-                    <span class="type-pill ${isInt ? 'type-interest' : 'type-principal'}">${isInt ? 'Int' : 'Prin'}</span>
+                    <span class="type-pill ${pillCls}">${pillLbl}</span>
                     <div class="feed-meta">
                       <div class="feed-title">${C.escapeHtml(name)}</div>
                       <div class="feed-sub">${C.formatDisplayDate(p.date)} · ${C.escapeHtml(p.method || 'UPI')}</div>
                     </div>
                   </div>
                   <div class="feed-right">
-                    <span class="feed-amount tabular ${isInt ? 'text-emerald' : ''}">${C.formatINR(p.amount)}</span>
+                    <span class="feed-amount tabular ${isInt && !p.reversed ? 'text-emerald' : ''}">${fmtLoanMoney(p.amount, loan)}</span>
                     <button type="button" class="icon-action" data-action="receipt" data-id="${C.escapeHtml(p.id)}" title="View receipt" aria-label="View receipt">${ICON.receipt}</button>
                   </div>
                 </div>
@@ -636,7 +695,8 @@
               <p class="friend-sub">
                 <span class="tag-pill tabular">${loan.rate}%/mo</span>
                 <span class="tag-pill">${C.escapeHtml(loan.category || 'Personal')}</span>
-                ${loan.interestMode === 'flat' ? '<span class="tag-pill tag-mode">Flat</span>' : ''}
+                ${loan.interestMode && loan.interestMode !== 'reducing' ? `<span class="tag-pill tag-mode">${modeLabel(loan.interestMode)}</span>` : ''}
+                ${loan.schedule && loan.schedule !== 'monthly' ? `<span class="tag-pill">${C.escapeHtml(loan.schedule)}</span>` : ''}
               </p>
             </div>
           </div>
@@ -649,18 +709,18 @@
         <div class="loan-metrics">
           <div class="metric">
             <span class="metric-label">${m.isSettled ? 'Original' : 'Principal'}</span>
-            <span class="metric-value tabular">${C.formatINR(m.isSettled ? m.originalPrincipal : m.remainingPrincipal)}</span>
-            ${m.totalPrincipalRepaid > EPS && !m.isSettled ? `<span class="metric-sub tabular">of ${C.formatINR(m.originalPrincipal)}</span>` : `<span class="metric-sub">${C.formatShortDate(loan.startDate)}</span>`}
+            <span class="metric-value tabular">${fmtLoanMoney(m.isSettled ? m.originalPrincipal : m.remainingPrincipal, loan)}</span>
+            ${m.totalPrincipalRepaid > EPS && !m.isSettled ? `<span class="metric-sub tabular">of ${fmtLoanMoney(m.originalPrincipal, loan)}</span>` : `<span class="metric-sub">${C.formatShortDate(loan.startDate)}</span>`}
           </div>
           <div class="metric">
-            <span class="metric-label">Monthly Int.</span>
-            <span class="metric-value tabular">${C.formatINR(m.isSettled ? m.originalMonthlyInterest : m.monthlyInterest)}</span>
-            <span class="metric-sub">per month</span>
+            <span class="metric-label">${loan.interestMode === 'emi' ? 'Monthly EMI' : 'Period Int.'}</span>
+            <span class="metric-value tabular">${fmtLoanMoney(loan.interestMode === 'emi' ? m.emiAmount : (m.isSettled ? m.originalMonthlyInterest : m.monthlyInterest), loan)}</span>
+            <span class="metric-sub">${C.escapeHtml(loan.schedule || 'monthly')}</span>
           </div>
           <div class="metric">
-            <span class="metric-label">Pending</span>
-            <span class="metric-value tabular ${pendingCls}">${C.formatINR(m.pendingInterest)}</span>
-            <span class="metric-sub tabular">${C.formatINR(m.totalInterestPaid)} paid</span>
+            <span class="metric-label">${m.pendingPenalty > EPS ? 'Pending (+Pen)' : 'Pending'}</span>
+            <span class="metric-value tabular ${pendingCls}">${fmtLoanMoney(C.addMoney(m.pendingInterest, m.pendingPenalty || 0), loan)}</span>
+            <span class="metric-sub tabular">${fmtLoanMoney(m.totalInterestPaid, loan)} paid</span>
           </div>
         </div>
 
@@ -760,13 +820,16 @@
 
     list = list.slice().sort((a, b) => b.date.localeCompare(a.date) || (b.createdAt || '').localeCompare(a.createdAt || ''));
 
-    const intSum = list.filter((p) => p.type === 'interest').reduce((s, p) => s + p.amount, 0);
-    const priSum = list.filter((p) => p.type === 'principal').reduce((s, p) => s + p.amount, 0);
+    const activeRows = list.filter((p) => !p.reversed);
+    const intSum = activeRows.filter((p) => p.type === 'interest').reduce((s, p) => C.addMoney(s, p.amount), 0);
+    const penSum = activeRows.filter((p) => p.type === 'penalty').reduce((s, p) => C.addMoney(s, p.amount), 0);
+    const priSum = activeRows.filter((p) => p.type === 'principal').reduce((s, p) => C.addMoney(s, p.amount), 0);
 
-    $('histInterestSum').textContent = fmtMoney(intSum, true);
+    $('histInterestSum').textContent = fmtMoney(C.addMoney(intSum, penSum), true);
     $('histPrincipalSum').textContent = fmtMoney(priSum, true);
-    $('histTotalSum').textContent = fmtMoney(intSum + priSum, true);
+    $('histTotalSum').textContent = fmtMoney(C.addMoney(C.addMoney(intSum, penSum), priSum), true);
     $('histCountSum').textContent = list.length;
+    if ($('histTrashCount')) $('histTrashCount').textContent = getTrashTotalCount();
 
     if (list.length === 0) {
       $('histTablePanel').classList.add('hidden');
@@ -779,22 +842,27 @@
 
     $('histTableBody').innerHTML = list
       .map((p) => {
-        const name = loanMap.get(p.loanId)?.friendName || 'Deleted loan';
+        const loan = loanMap.get(p.loanId);
+        const name = loan?.friendName || 'Deleted loan';
         const isInt = p.type === 'interest';
-        const refNote = [p.refId ? `Ref: ${p.refId}` : '', p.note || ''].filter(Boolean).join(' · ') || '—';
+        const isPen = p.type === 'penalty';
+        const pillCls = p.reversed ? 'type-reversed' : isPen ? 'type-penalty' : isInt ? 'type-interest' : 'type-principal';
+        const pillLbl = p.reversed ? 'Reversed' : isPen ? 'Penalty' : isInt ? 'Interest' : 'Principal';
+        const refNote = [p.reversed && p.reversalReason ? `Reversed: ${p.reversalReason}` : '', p.refId ? `Ref: ${p.refId}` : '', p.note || ''].filter(Boolean).join(' · ') || '—';
         return `
-          <tr>
+          <tr class="${p.reversed ? 'row-reversed' : ''}">
             <td class="tabular">${C.formatDisplayDate(p.date)}</td>
             <td><strong>${C.escapeHtml(name)}</strong></td>
-            <td><span class="type-pill ${isInt ? 'type-interest' : 'type-principal'}">${isInt ? 'Interest' : 'Principal'}</span></td>
+            <td><span class="type-pill ${pillCls}">${pillLbl}</span></td>
             <td><span class="tag-pill">${C.escapeHtml(p.method || 'UPI')}</span></td>
             <td class="text-muted">${C.escapeHtml(refNote)}</td>
-            <td class="text-right tabular ${isInt ? 'text-emerald' : ''}"><strong>${C.formatINR(p.amount)}</strong></td>
+            <td class="text-right tabular ${isInt && !p.reversed ? 'text-emerald' : ''}"><strong>${fmtLoanMoney(p.amount, loan)}</strong></td>
             <td class="text-right">
               <div class="row-actions">
                 <button type="button" class="icon-action" data-action="receipt" data-id="${C.escapeHtml(p.id)}" title="Receipt" aria-label="View receipt">${ICON.receipt}</button>
-                <button type="button" class="icon-action" data-action="edit-payment" data-id="${C.escapeHtml(p.id)}" title="Edit payment" aria-label="Edit payment">${ICON.edit}</button>
-                <button type="button" class="icon-action danger" data-action="delete-payment" data-id="${C.escapeHtml(p.id)}" title="Delete payment" aria-label="Delete payment">${ICON.trash}</button>
+                ${!p.reversed ? `<button type="button" class="icon-action" data-action="edit-payment" data-id="${C.escapeHtml(p.id)}" title="Edit payment" aria-label="Edit payment">${ICON.edit}</button>` : ''}
+                ${!p.reversed ? `<button type="button" class="icon-action" data-action="reverse-payment" data-id="${C.escapeHtml(p.id)}" title="Reverse payment" aria-label="Reverse payment">${ICON.reverse}</button>` : ''}
+                <button type="button" class="icon-action danger" data-action="delete-payment" data-id="${C.escapeHtml(p.id)}" title="Move to trash" aria-label="Move to trash">${ICON.trash}</button>
               </div>
             </td>
           </tr>
@@ -804,22 +872,27 @@
 
     $('histMobileList').innerHTML = list
       .map((p) => {
-        const name = loanMap.get(p.loanId)?.friendName || 'Deleted loan';
+        const loan = loanMap.get(p.loanId);
+        const name = loan?.friendName || 'Deleted loan';
         const isInt = p.type === 'interest';
+        const isPen = p.type === 'penalty';
+        const pillCls = p.reversed ? 'type-reversed' : isPen ? 'type-penalty' : isInt ? 'type-interest' : 'type-principal';
+        const pillLbl = p.reversed ? 'Reversed' : isPen ? 'Penalty' : isInt ? 'Interest' : 'Principal';
         return `
-          <div class="ml-item">
+          <div class="ml-item ${p.reversed ? 'row-reversed' : ''}">
             <div class="ml-left">
               <div class="ml-title">
                 <span>${C.escapeHtml(name)}</span>
-                <span class="type-pill ${isInt ? 'type-interest' : 'type-principal'}">${isInt ? 'Interest' : 'Principal'}</span>
+                <span class="type-pill ${pillCls}">${pillLbl}</span>
               </div>
               <div class="ml-sub">${C.formatDisplayDate(p.date)} · ${C.escapeHtml(p.method || 'UPI')}${p.note ? ` · ${C.escapeHtml(p.note)}` : ''}</div>
             </div>
             <div class="ml-right">
-              <span class="ml-amount tabular ${isInt ? 'text-emerald' : ''}">${C.formatINR(p.amount)}</span>
+              <span class="ml-amount tabular ${isInt && !p.reversed ? 'text-emerald' : ''}">${fmtLoanMoney(p.amount, loan)}</span>
               <div class="ml-actions">
                 <button type="button" class="icon-action" data-action="receipt" data-id="${C.escapeHtml(p.id)}" aria-label="Receipt">${ICON.receipt}</button>
-                <button type="button" class="icon-action" data-action="edit-payment" data-id="${C.escapeHtml(p.id)}" aria-label="Edit">${ICON.edit}</button>
+                ${!p.reversed ? `<button type="button" class="icon-action" data-action="edit-payment" data-id="${C.escapeHtml(p.id)}" aria-label="Edit">${ICON.edit}</button>` : ''}
+                ${!p.reversed ? `<button type="button" class="icon-action" data-action="reverse-payment" data-id="${C.escapeHtml(p.id)}" aria-label="Reverse">${ICON.reverse}</button>` : ''}
                 <button type="button" class="icon-action danger" data-action="delete-payment" data-id="${C.escapeHtml(p.id)}" aria-label="Delete">${ICON.trash}</button>
               </div>
             </div>
@@ -1067,9 +1140,39 @@
         <div class="bench-row"><span>Largest Active Exposure</span><strong class="tabular">${stats.largestExposure ? `${C.escapeHtml(stats.largestExposure.loan.friendName)} (${C.formatINR(stats.largestExposure.remainingPrincipal)})` : '—'}</strong></div>
         <div class="bench-row"><span>Total Ever Lent</span><strong class="tabular">${C.formatINR(stats.originalTotalLent)}</strong></div>
         <div class="bench-row"><span>Total Pending Interest</span><strong class="tabular ${stats.totalPendingInterest > EPS ? 'text-danger' : ''}">${C.formatINR(stats.totalPendingInterest)}</strong></div>
-        <div class="bench-row"><span>Total Payment Entries</span><strong class="tabular">${data.payments.length}</strong></div>
+        ${stats.totalPendingPenalties > EPS || stats.totalPenaltyCollected > EPS ? `<div class="bench-row"><span>Penalties (Collected / Pending)</span><strong class="tabular">${C.formatINR(stats.totalPenaltyCollected)} / ${C.formatINR(stats.totalPendingPenalties)}</strong></div>` : ''}
+        <div class="bench-row"><span>Active Payment Entries</span><strong class="tabular">${data.payments.filter((p) => !p.reversed).length}</strong></div>
       </div>
     `;
+
+    // Yearly Income & Recovery Summary
+    const ySeries = Array.isArray(stats.yearlySeries) ? stats.yearlySeries : [];
+    const yChartEl = $('anYearlyChart');
+    if (yChartEl) {
+      CH.renderBarChart(
+        yChartEl,
+        ySeries.map((y) => ({ label: y.year, interest: C.addMoney(y.interest, y.penalty || 0), principal: y.principal })),
+        [
+          { key: 'interest', label: 'Interest & Penalties', color: '#0f6b4d' },
+          { key: 'principal', label: 'Principal Repaid', color: '#2563eb' },
+        ],
+        'Yearly income and recovery will appear once payments are recorded.'
+      );
+    }
+    const yBodyEl = $('anYearlyBody');
+    if (yBodyEl) {
+      yBodyEl.innerHTML = ySeries.length === 0
+        ? '<tr><td colspan="5" class="feed-empty">No yearly data yet.</td></tr>'
+        : ySeries.slice().reverse().map((y) => `
+            <tr>
+              <td><strong>${C.escapeHtml(y.year)}</strong></td>
+              <td class="text-right tabular text-emerald">${C.formatINR(y.interest)}</td>
+              <td class="text-right tabular">${C.formatINR(y.penalty || 0)}</td>
+              <td class="text-right tabular">${C.formatINR(y.principal)}</td>
+              <td class="text-right tabular"><strong>${C.formatINR(y.total)}</strong></td>
+            </tr>
+          `).join('');
+    }
 
     const ranked = allMetrics.slice().sort((a, b) => b.remainingPrincipal - a.remainingPrincipal || b.totalInterestPaid - a.totalInterestPaid);
     $('anBorrowersBody').innerHTML =
@@ -1141,7 +1244,7 @@
 
     if (scope === 'all') {
       const stats = C.computePortfolioStats(allMetrics, data.payments, today, 6);
-      const payments = data.payments.filter(inRange).sort((a, b) => b.date.localeCompare(a.date));
+      const payments = data.payments.filter((p) => !p.reversed && inRange(p)).sort((a, b) => b.date.localeCompare(a.date));
       const loanMap = new Map(data.loans.map((l) => [l.id, l]));
 
       $('statementPreview').innerHTML = `
@@ -1186,7 +1289,7 @@
                 <tr>
                   <td class="tabular">${C.formatDisplayDate(p.date)}</td>
                   <td>${C.escapeHtml(loanMap.get(p.loanId)?.friendName || 'Deleted')}</td>
-                  <td>${p.type === 'interest' ? 'Interest' : 'Principal'}</td>
+                  <td>${p.reversed ? 'Reversed' : p.type === 'penalty' ? 'Penalty' : p.type === 'interest' ? 'Interest' : 'Principal'}</td>
                   <td>${C.escapeHtml(p.method || 'UPI')}</td>
                   <td class="text-muted">${C.escapeHtml(p.note || '—')}</td>
                   <td class="text-right tabular">${C.formatINR(p.amount)}</td>
@@ -1199,7 +1302,7 @@
     } else {
       const m = allMetrics.find((x) => x.loan.id === scope);
       if (!m) return;
-      const payments = m.payments.filter(inRange).sort((a, b) => b.date.localeCompare(a.date));
+      const payments = m.activePayments.filter(inRange).sort((a, b) => b.date.localeCompare(a.date));
       $('statementPreview').innerHTML = `
         <div class="stmt-head">
           <div class="stmt-brand">
@@ -1222,7 +1325,7 @@
               ${payments.length === 0 ? `<tr><td colspan="5" class="feed-empty">No payments recorded in this period.</td></tr>` : payments.map((p) => `
                 <tr>
                   <td class="tabular">${C.formatDisplayDate(p.date)}</td>
-                  <td>${p.type === 'interest' ? 'Interest' : 'Principal'}</td>
+                  <td>${p.reversed ? 'Reversed' : p.type === 'penalty' ? 'Penalty' : p.type === 'interest' ? 'Interest' : 'Principal'}</td>
                   <td>${C.escapeHtml(p.method || 'UPI')}</td>
                   <td class="text-muted">${C.escapeHtml([p.refId, p.note].filter(Boolean).join(' · ') || '—')}</td>
                   <td class="text-right tabular">${C.formatINR(p.amount)}</td>
@@ -1271,6 +1374,8 @@
     $('setDefaultMethod').value = settings.defaultPaymentMethod;
     $('setCompactNumbers').checked = settings.compactNumbers;
     $('setBrowserNotifs').checked = settings.browserNotifications;
+    if ($('setDailyReminderTime')) $('setDailyReminderTime').value = settings.dailyReminderTime || '09:00';
+    if ($('setTrashCount')) $('setTrashCount').textContent = String(getTrashTotalCount());
     $('setAutoLock').value = String(settings.security.autoLockMinutes);
 
     const statusEl = $('browserNotifStatus');
@@ -1389,6 +1494,18 @@
     document.querySelectorAll('.invalid').forEach((el) => el.classList.remove('invalid'));
   }
 
+  function syncLoanModeFields() {
+    const mode = $('interestModeInput').value;
+    const pType = $('penaltyTypeInput').value;
+    if ($('tenureGroup')) $('tenureGroup').classList.toggle('hidden', mode !== 'emi');
+    const showPen = pType !== 'none';
+    if ($('penaltyValueGroup')) $('penaltyValueGroup').classList.toggle('hidden', !showPen);
+    if ($('graceDaysGroup')) $('graceDaysGroup').classList.toggle('hidden', !showPen);
+    if ($('penaltyValueLabel')) {
+      $('penaltyValueLabel').textContent = pType === 'fixed_per_day' ? 'Amount per day overdue' : '% per month overdue';
+    }
+  }
+
   // Add / Edit Loan Modal
   function openLoanModal(editLoan) {
     clearErrors(['friendNameError', 'principalError', 'rateError', 'startDateError']);
@@ -1404,6 +1521,12 @@
       $('startDateInput').value = editLoan.startDate;
       $('categoryInput').value = editLoan.category || 'Personal';
       $('interestModeInput').value = editLoan.interestMode || 'reducing';
+      if ($('scheduleInput')) $('scheduleInput').value = editLoan.schedule || 'monthly';
+      if ($('currencyInput')) $('currencyInput').value = editLoan.currency || 'INR';
+      if ($('tenureMonthsInput')) $('tenureMonthsInput').value = String(editLoan.tenureMonths || 12);
+      if ($('penaltyTypeInput')) $('penaltyTypeInput').value = editLoan.penaltyType || 'none';
+      if ($('penaltyValueInput')) $('penaltyValueInput').value = editLoan.penaltyValue ? String(editLoan.penaltyValue) : '';
+      if ($('graceDaysInput')) $('graceDaysInput').value = String(editLoan.graceDays || 0);
       $('loanNoteInput').value = editLoan.note || '';
       const ar = editLoan.autoRemind || { enabled: false, channel: 'whatsapp', daysBefore: 3 };
       $('autoRemindEnabledInput').checked = Boolean(ar.enabled);
@@ -1419,37 +1542,48 @@
       $('rateInput').value = String(settings.defaultRate);
       $('categoryInput').value = 'Personal';
       $('interestModeInput').value = 'reducing';
+      if ($('scheduleInput')) $('scheduleInput').value = 'monthly';
+      if ($('currencyInput')) $('currencyInput').value = 'INR';
+      if ($('tenureMonthsInput')) $('tenureMonthsInput').value = '12';
+      if ($('penaltyTypeInput')) $('penaltyTypeInput').value = 'none';
+      if ($('penaltyValueInput')) $('penaltyValueInput').value = '';
+      if ($('graceDaysInput')) $('graceDaysInput').value = '0';
       $('autoRemindEnabledInput').checked = false;
       $('autoRemindChannelInput').value = 'whatsapp';
       $('autoRemindDaysInput').value = String(settings.dueSoonDays);
       $('autoRemindOptionsRow').classList.add('hidden');
     }
+    syncLoanModeFields();
     updateLoanPreview();
     openModal($('loanModal'));
     setTimeout(() => $('friendNameInput').focus(), 60);
   }
 
   function updateLoanPreview() {
+    syncLoanModeFields();
     const p = Number($('principalInput').value) || 0;
     const r = Number($('rateInput').value) || 0;
     const start = $('startDateInput').value;
+    const mode = $('interestModeInput').value || 'reducing';
+    const schedule = ($('scheduleInput') && $('scheduleInput').value) || 'monthly';
+    const currency = ($('currencyInput') && $('currencyInput').value) || 'INR';
+    const tenure = Math.max(1, Math.round(Number($('tenureMonthsInput')?.value) || 12));
     if (p > 0 && r >= 0) {
-      const monthly = C.round2(p * (r / 100));
-      $('previewMonthlyInt').textContent = C.formatINR(monthly);
+      const perCycle = mode === 'emi' ? C.calcMonthlyEMI(p, r, tenure) : C.mulPercent(p, r);
+      $('previewMonthlyInt').textContent = C.formatMoneyCurrency(perCycle, currency) + (mode === 'emi' ? ' EMI' : '');
       if (start && C.parseLocalDate(start)) {
-        $('previewFirstDue').textContent = C.formatDisplayDate(C.addMonthsAnchored(start, 1));
-        const today = C.getTodayISO();
-        let cycles = 0;
-        while (cycles < 1200 && C.addMonthsAnchored(start, cycles + 1) <= today) cycles++;
-        $('previewAccrued').textContent = C.formatINR(C.round2(cycles * monthly));
+        const previewLoan = { id: '__preview__', friendName: 'Preview', principal: p, rate: r, startDate: start, interestMode: mode, schedule, currency, tenureMonths: tenure, penaltyType: 'none', penaltyValue: 0, graceDays: 0 };
+        const pm = C.computeLoanMetrics(previewLoan, [], C.getTodayISO(), settings.dueSoonDays);
+        $('previewFirstDue').textContent = C.formatDisplayDate(C.advanceScheduleDate(start, 1, mode === 'emi' ? 'monthly' : schedule));
+        $('previewAccrued').textContent = C.formatMoneyCurrency(pm.totalAccrued, currency);
       } else {
         $('previewFirstDue').textContent = '—';
-        $('previewAccrued').textContent = '₹0';
+        $('previewAccrued').textContent = C.formatMoneyCurrency(0, currency);
       }
     } else {
-      $('previewMonthlyInt').textContent = '₹0';
+      $('previewMonthlyInt').textContent = C.formatMoneyCurrency(0, currency);
       $('previewFirstDue').textContent = '—';
-      $('previewAccrued').textContent = '₹0';
+      $('previewAccrued').textContent = C.formatMoneyCurrency(0, currency);
     }
   }
 
@@ -1465,7 +1599,16 @@
     const rate = C.round2(Number($('rateInput').value));
     const startDate = $('startDateInput').value;
     const category = $('categoryInput').value || 'Personal';
-    const interestMode = $('interestModeInput').value === 'flat' ? 'flat' : 'reducing';
+    const rawMode = $('interestModeInput').value;
+    const interestMode = C.INTEREST_MODES.includes(rawMode) ? rawMode : 'reducing';
+    const rawSched = $('scheduleInput') ? $('scheduleInput').value : 'monthly';
+    const schedule = C.SCHEDULES.includes(rawSched) ? rawSched : 'monthly';
+    const currency = ($('currencyInput') && C.CURRENCIES[$('currencyInput').value]) ? $('currencyInput').value : 'INR';
+    const tenureMonths = Math.min(360, Math.max(1, Math.round(Number($('tenureMonthsInput')?.value) || 12)));
+    const rawPenType = $('penaltyTypeInput') ? $('penaltyTypeInput').value : 'none';
+    const penaltyType = ['none', 'fixed_per_day', 'pct_per_month'].includes(rawPenType) ? rawPenType : 'none';
+    const penaltyValue = penaltyType === 'none' ? 0 : Math.max(0, C.round2(Number($('penaltyValueInput')?.value) || 0));
+    const graceDays = penaltyType === 'none' ? 0 : Math.min(60, Math.max(0, Math.round(Number($('graceDaysInput')?.value) || 0)));
     const note = $('loanNoteInput').value.trim();
     const autoRemind = {
       enabled: $('autoRemindEnabledInput').checked,
@@ -1476,7 +1619,7 @@
 
     let ok = true;
     if (!friendName) { $('friendNameError').textContent = "Please enter your friend's name."; $('friendNameInput').classList.add('invalid'); ok = false; }
-    if (!Number.isFinite(principal) || principal <= 0) { $('principalError').textContent = 'Enter a valid principal above ₹0.'; $('principalInput').classList.add('invalid'); ok = false; }
+    if (!Number.isFinite(principal) || principal <= 0) { $('principalError').textContent = 'Enter a valid principal above 0.'; $('principalInput').classList.add('invalid'); ok = false; }
     if (!Number.isFinite(rate) || rate < 0 || rate > 100) { $('rateError').textContent = 'Rate must be between 0% and 100%.'; $('rateInput').classList.add('invalid'); ok = false; }
     if (!startDate || !C.parseLocalDate(startDate)) { $('startDateError').textContent = 'Choose a valid start date.'; $('startDateInput').classList.add('invalid'); ok = false; }
     if (!ok) return;
@@ -1485,20 +1628,25 @@
     if (id) {
       const idx = data.loans.findIndex((l) => l.id === id);
       if (idx !== -1) {
-        const prevRepeat = (data.loans[idx].autoRemind && data.loans[idx].autoRemind.repeatDays) || 3;
+        const prev = data.loans[idx];
+        const prevRepeat = (prev.autoRemind && prev.autoRemind.repeatDays) || 3;
         autoRemind.repeatDays = prevRepeat;
-        data.loans[idx] = { ...data.loans[idx], friendName, phone, email, principal, rate, startDate, category, interestMode, note, autoRemind, updatedAt: now };
+        const version = (Number(prev.version) || 1) + 1;
+        data.loans[idx] = { ...prev, friendName, phone, email, principal, rate, startDate, category, interestMode, schedule, currency, tenureMonths, penaltyType, penaltyValue, graceDays, note, autoRemind, version, updatedAt: now };
+        logAudit('loan_updated', 'loan', id, `Updated loan for ${friendName} (${modeLabel(interestMode)}, ${rate}%)`);
         persistData();
         closeModal($('loanModal'));
         render();
         showToast(`Updated loan for ${friendName}.`, 'success');
       }
     } else {
-      data.loans.unshift({ id: C.uid('loan'), friendName, phone, email, principal, rate, startDate, category, interestMode, note, autoRemind, createdAt: now, updatedAt: now });
+      const newId = C.uid('loan');
+      data.loans.unshift({ id: newId, friendName, phone, email, principal, rate, startDate, category, interestMode, schedule, currency, tenureMonths, penaltyType, penaltyValue, graceDays, note, autoRemind, version: 1, createdAt: now, updatedAt: now });
+      logAudit('loan_created', 'loan', newId, `Created ${C.formatMoneyCurrency(principal, currency)} loan for ${friendName} (${modeLabel(interestMode)})`);
       persistData();
       closeModal($('loanModal'));
       render();
-      showToast(`Added ${C.formatINR(principal)} loan for ${friendName}.`, 'success');
+      showToast(`Added ${C.formatMoneyCurrency(principal, currency)} loan for ${friendName}.`, 'success');
     }
   }
 
@@ -1516,10 +1664,14 @@
     $('paymentEditIdInput').value = editPayment ? editPayment.id : '';
     $('paymentModalTitle').textContent = editPayment ? 'Edit Payment' : 'Record Payment';
     $('paymentModalSubtitle').textContent = `${loan.friendName} · ${loan.rate}%/mo`;
-    $('snapPrincipal').textContent = C.formatINR(m.remainingPrincipal);
-    $('snapMonthly').textContent = C.formatINR(m.monthlyInterest);
-    $('snapPending').textContent = C.formatINR(m.pendingInterest);
+    $('snapPrincipal').textContent = fmtLoanMoney(m.remainingPrincipal, loan);
+    $('snapMonthly').textContent = fmtLoanMoney(loan.interestMode === 'emi' ? m.emiAmount : m.monthlyInterest, loan);
+    $('snapPending').textContent = fmtLoanMoney(m.pendingInterest, loan);
     $('snapPending').classList.toggle('text-danger', m.pendingInterest > EPS);
+    if ($('snapPenalty')) {
+      $('snapPenalty').textContent = fmtLoanMoney(m.pendingPenalty || 0, loan);
+      $('snapPenalty').classList.toggle('text-danger', (m.pendingPenalty || 0) > EPS);
+    }
 
     $('paymentDateInput').value = editPayment ? editPayment.date : C.getTodayISO();
     $('paymentMethodInput').value = editPayment ? editPayment.method || 'UPI' : settings.defaultPaymentMethod;
@@ -1549,25 +1701,33 @@
 
     $('payTypeInterest').classList.toggle('active', type === 'interest');
     $('payTypePrincipal').classList.toggle('active', type === 'principal');
+    if ($('payTypePenalty')) $('payTypePenalty').classList.toggle('active', type === 'penalty');
 
     const chips = [];
     if (type === 'interest') {
-      if (m.monthlyInterest > EPS) chips.push({ label: `1 Month (${C.formatINR(m.monthlyInterest)})`, value: m.monthlyInterest });
+      if (m.monthlyInterest > EPS) chips.push({ label: `1 Cycle (${fmtLoanMoney(m.monthlyInterest, loan)})`, value: m.monthlyInterest });
       if (m.pendingInterest > EPS && Math.abs(m.pendingInterest - m.monthlyInterest) > 0.01) {
-        chips.push({ label: `All Pending (${C.formatINR(m.pendingInterest)})`, value: m.pendingInterest });
+        chips.push({ label: `All Pending (${fmtLoanMoney(m.pendingInterest, loan)})`, value: m.pendingInterest });
       }
       if (prefill) {
         const def = m.pendingInterest > EPS ? m.pendingInterest : m.monthlyInterest;
         $('paymentAmountInput').value = def > EPS ? String(C.round2(def)) : '';
       }
       $('paymentSubmitBtn').textContent = editId ? 'Update Payment' : 'Save Interest Payment';
+    } else if (type === 'penalty') {
+      if (m.pendingPenalty > EPS) chips.push({ label: `Pending Penalty (${fmtLoanMoney(m.pendingPenalty, loan)})`, value: m.pendingPenalty });
+      if (prefill) $('paymentAmountInput').value = m.pendingPenalty > EPS ? String(C.round2(m.pendingPenalty)) : '';
+      $('paymentSubmitBtn').textContent = editId ? 'Update Payment' : 'Save Penalty Payment';
     } else {
       const rem = m.remainingPrincipal;
       if (rem >= 100) {
-        chips.push({ label: `25% (${C.formatINR(C.round2(rem * 0.25))})`, value: C.round2(rem * 0.25) });
-        chips.push({ label: `50% (${C.formatINR(C.round2(rem * 0.5))})`, value: C.round2(rem * 0.5) });
+        chips.push({ label: `25% (${fmtLoanMoney(C.round2(rem * 0.25), loan)})`, value: C.round2(rem * 0.25) });
+        chips.push({ label: `50% (${fmtLoanMoney(C.round2(rem * 0.5), loan)})`, value: C.round2(rem * 0.5) });
       }
-      chips.push({ label: `Full Principal (${C.formatINR(rem)})`, value: rem });
+      chips.push({ label: `Full Principal (${fmtLoanMoney(rem, loan)})`, value: rem });
+      if (m.payoffAmount > rem + EPS) {
+        chips.push({ label: `Early Payoff (${fmtLoanMoney(m.payoffAmount, loan)})`, value: rem });
+      }
       if (prefill) $('paymentAmountInput').value = '';
       $('paymentSubmitBtn').textContent = editId ? 'Update Payment' : 'Save Principal Repayment';
     }
@@ -1611,6 +1771,12 @@
               : 'This loan will be marked as Settled with ₹0 balance.'
             : `New balance: ${C.formatINR(nextP)} · Next monthly interest: ${C.formatINR(nextInt)}/mo.`;
       }
+    } else if (ui.paymentType === 'penalty') {
+      $('settleInterestOption').classList.add('hidden');
+      $('alsoSettleInterestCheck').checked = false;
+      $('paymentEffectText').textContent = amount <= 0
+        ? (m.pendingPenalty > EPS ? `${fmtLoanMoney(m.pendingPenalty, loan)} late penalty currently pending.` : 'Record a manual late penalty payment.')
+        : `Records ${fmtLoanMoney(amount, loan)} penalty payment (tracked separately from interest & principal).`;
     } else {
       $('settleInterestOption').classList.add('hidden');
       $('alsoSettleInterestCheck').checked = false;
@@ -1659,43 +1825,69 @@
     if (!ok) return;
 
     const finalAmount = ui.paymentType === 'principal' && Math.abs(amount - m.remainingPrincipal) <= EPS ? m.remainingPrincipal : amount;
-    const now = new Date().toISOString();
 
-    if (editId) {
-      const idx = data.payments.findIndex((p) => p.id === editId);
-      if (idx !== -1) {
-        data.payments[idx] = { ...data.payments[idx], type: ui.paymentType, amount: finalAmount, date, method, refId, note, updatedAt: now };
-        persistData();
-        closeModal($('paymentModal'));
-        render();
-        if (ui.detailsLoanId === loanId && !$('detailsModal').classList.contains('hidden')) renderDetailsModal(loanId);
-        showToast('Payment updated successfully.', 'success');
+    const commitPayment = () => {
+      const now = new Date().toISOString();
+      if (editId) {
+        const idx = data.payments.findIndex((p) => p.id === editId);
+        if (idx !== -1) {
+          const prev = data.payments[idx];
+          const version = (Number(prev.version) || 1) + 1;
+          data.payments[idx] = { ...prev, type: ui.paymentType, amount: finalAmount, date, method, refId, note, version, updatedAt: now };
+          logAudit('payment_updated', 'payment', editId, `Edited ${ui.paymentType} payment for ${loan.friendName}: ${fmtLoanMoney(prev.amount, loan)} → ${fmtLoanMoney(finalAmount, loan)}`, { before: { type: prev.type, amount: prev.amount, date: prev.date }, after: { type: ui.paymentType, amount: finalAmount, date } });
+          persistData();
+          closeModal($('paymentModal'));
+          render();
+          if (ui.detailsLoanId === loanId && !$('detailsModal').classList.contains('hidden')) renderDetailsModal(loanId);
+          showToast('Payment updated & logged in audit trail.', 'success');
+        }
+        return;
       }
+
+      const newPayId = C.uid('pay');
+      data.payments.push({ id: newPayId, loanId, type: ui.paymentType, amount: finalAmount, date, method, refId, note, reversed: false, version: 1, createdAt: now, updatedAt: now });
+      logAudit('payment_recorded', 'payment', newPayId, `Recorded ${fmtLoanMoney(finalAmount, loan)} ${ui.paymentType} payment for ${loan.friendName}`);
+
+      const settleInt = ui.paymentType === 'principal' && $('alsoSettleInterestCheck').checked && m.pendingInterest > EPS;
+      if (settleInt) {
+        const intId = C.uid('pay');
+        data.payments.push({
+          id: intId,
+          loanId,
+          type: 'interest',
+          amount: m.pendingInterest,
+          date,
+          method,
+          refId,
+          note: note ? `${note} (final interest)` : 'Final pending interest',
+          reversed: false,
+          version: 1,
+          createdAt: new Date(Date.now() + 1).toISOString(),
+          updatedAt: now,
+        });
+        logAudit('payment_recorded', 'payment', intId, `Settled final interest ${fmtLoanMoney(m.pendingInterest, loan)} for ${loan.friendName}`);
+      }
+
+      persistData();
+      closeModal($('paymentModal'));
+      render();
+      if (ui.detailsLoanId === loanId && !$('detailsModal').classList.contains('hidden')) renderDetailsModal(loanId);
+      showToast(settleInt ? `Settled ${loan.friendName}'s loan completely!` : `Recorded ${fmtLoanMoney(finalAmount, loan)} ${ui.paymentType} payment.`, 'success');
+    };
+
+    // Duplicate payment detection
+    const dupes = C.findDuplicatePayments(data.payments, { loanId, type: ui.paymentType, amount: finalAmount, date }, editId || null);
+    if (dupes.length > 0) {
+      openConfirm({
+        title: 'Possible duplicate payment',
+        message: `A ${ui.paymentType} payment of ${fmtLoanMoney(finalAmount, loan)} on ${C.formatDisplayDate(date)} already exists for ${loan.friendName}. Save anyway?`,
+        label: 'Save Anyway',
+        onConfirm: commitPayment,
+      });
       return;
     }
 
-    data.payments.push({ id: C.uid('pay'), loanId, type: ui.paymentType, amount: finalAmount, date, method, refId, note, createdAt: now, updatedAt: now });
-    const settleInt = ui.paymentType === 'principal' && $('alsoSettleInterestCheck').checked && m.pendingInterest > EPS;
-    if (settleInt) {
-      data.payments.push({
-        id: C.uid('pay'),
-        loanId,
-        type: 'interest',
-        amount: m.pendingInterest,
-        date,
-        method,
-        refId,
-        note: note ? `${note} (final interest)` : 'Final pending interest',
-        createdAt: new Date(Date.now() + 1).toISOString(),
-        updatedAt: now,
-      });
-    }
-
-    persistData();
-    closeModal($('paymentModal'));
-    render();
-    if (ui.detailsLoanId === loanId && !$('detailsModal').classList.contains('hidden')) renderDetailsModal(loanId);
-    showToast(settleInt ? `Settled ${loan.friendName}'s loan completely!` : `Recorded ${C.formatINR(finalAmount)} ${ui.paymentType} payment.`, 'success');
+    commitPayment();
   }
 
   // Details Modal
@@ -1715,19 +1907,19 @@
     $('detailsAvatar').style.background = pal.bg;
     $('detailsAvatar').style.color = pal.fg;
     $('detailsModalTitle').textContent = loan.friendName;
-    $('detailsMeta').textContent = `${loan.category || 'Personal'} · Started ${C.formatDisplayDate(loan.startDate)} · ${loan.rate}%/mo ${loan.interestMode === 'flat' ? '(flat)' : 'simple'}${loan.phone ? ` · ${loan.phone}` : ''}`;
+    $('detailsMeta').textContent = `${loan.category || 'Personal'} · Started ${C.formatDisplayDate(loan.startDate)} · ${loan.rate}%/mo (${modeLabel(loan.interestMode)}, ${loan.schedule || 'monthly'})${loan.phone ? ` · ${loan.phone}` : ''}`;
 
     $('detailsRecordBtn').classList.toggle('hidden', m.isSettled);
     $('detailsRemindBtn').classList.toggle('hidden', m.isSettled);
 
     const elapsedHtml = m.accruedCycles.slice(-5).reverse().map((c) => {
       const cls = c.paid ? 'cycle-paid' : c.partial ? 'cycle-partial' : 'cycle-unpaid';
-      const label = c.paid ? 'Paid' : c.partial ? `Partial (${C.formatINR(c.balance)} left)` : 'Unpaid';
-      return `<div class="cycle-row"><span>Month ${c.cycle} · ${C.formatDisplayDate(c.dueDate)}</span><span class="tabular"><strong>${C.formatINR(c.interest)}</strong> <span class="cycle-tag ${cls}">${label}</span></span></div>`;
+      const label = c.paid ? 'Paid' : c.partial ? `Partial (${fmtLoanMoney(c.balance, loan)} left)` : 'Unpaid';
+      return `<div class="cycle-row"><span>Cycle ${c.cycle} · ${C.formatDisplayDate(c.dueDate)}</span><span class="tabular"><strong>${fmtLoanMoney(c.interest, loan)}</strong> <span class="cycle-tag ${cls}">${label}</span></span></div>`;
     }).join('');
 
     const upcomingHtml = m.upcomingCycles.map((c) => `
-      <div class="cycle-row"><span>Month ${c.cycle} · ${C.formatDisplayDate(c.dueDate)}</span><span class="tabular"><strong>${C.formatINR(c.interest)}</strong> <span class="cycle-tag ${c.prepaid ? 'cycle-paid' : 'cycle-upcoming'}">${c.prepaid ? 'Prepaid' : 'Upcoming'}</span></span></div>
+      <div class="cycle-row"><span>Cycle ${c.cycle} · ${C.formatDisplayDate(c.dueDate)}</span><span class="tabular"><strong>${fmtLoanMoney(c.interest, loan)}</strong> <span class="cycle-tag ${c.prepaid ? 'cycle-paid' : 'cycle-upcoming'}">${c.prepaid ? 'Prepaid' : 'Upcoming'}</span></span></div>
     `).join('');
 
     const paymentsSorted = m.payments.slice().sort((a, b) => b.date.localeCompare(a.date) || (b.createdAt || '').localeCompare(a.createdAt || ''));
@@ -1736,20 +1928,24 @@
         ? `<div class="details-history-empty">No payments logged yet.</div>`
         : paymentsSorted.map((p) => {
             const isInt = p.type === 'interest';
+            const isPen = p.type === 'penalty';
+            const pillCls = p.reversed ? 'type-reversed' : isPen ? 'type-penalty' : isInt ? 'type-interest' : 'type-principal';
+            const pillLbl = p.reversed ? 'Reversed' : isPen ? 'Penalty' : isInt ? 'Interest' : 'Principal';
             return `
-              <div class="ml-item">
+              <div class="ml-item ${p.reversed ? 'row-reversed' : ''}">
                 <div class="ml-left">
                   <div class="ml-title">
-                    <span class="type-pill ${isInt ? 'type-interest' : 'type-principal'}">${isInt ? 'Interest' : 'Principal'}</span>
+                    <span class="type-pill ${pillCls}">${pillLbl}</span>
                     <span class="text-muted" style="font-size:0.78rem;">${C.formatDisplayDate(p.date)} · ${C.escapeHtml(p.method || 'UPI')}</span>
                   </div>
-                  ${p.note || p.refId ? `<div class="ml-sub">${C.escapeHtml([p.refId, p.note].filter(Boolean).join(' · '))}</div>` : ''}
+                  ${p.reversed && p.reversalReason ? `<div class="ml-sub">Reversed: ${C.escapeHtml(p.reversalReason)}</div>` : (p.note || p.refId ? `<div class="ml-sub">${C.escapeHtml([p.refId, p.note].filter(Boolean).join(' · '))}</div>` : '')}
                 </div>
                 <div class="ml-right">
-                  <span class="ml-amount tabular ${isInt ? 'text-emerald' : ''}">${C.formatINR(p.amount)}</span>
+                  <span class="ml-amount tabular ${isInt && !p.reversed ? 'text-emerald' : ''}">${fmtLoanMoney(p.amount, loan)}</span>
                   <div class="ml-actions">
                     <button type="button" class="icon-action" data-action="receipt" data-id="${C.escapeHtml(p.id)}" aria-label="Receipt">${ICON.receipt}</button>
-                    <button type="button" class="icon-action" data-action="edit-payment" data-id="${C.escapeHtml(p.id)}" aria-label="Edit">${ICON.edit}</button>
+                    ${!p.reversed ? `<button type="button" class="icon-action" data-action="edit-payment" data-id="${C.escapeHtml(p.id)}" aria-label="Edit">${ICON.edit}</button>` : ''}
+                    ${!p.reversed ? `<button type="button" class="icon-action" data-action="reverse-payment" data-id="${C.escapeHtml(p.id)}" title="Reverse payment" aria-label="Reverse">${ICON.reverse}</button>` : ''}
                     <button type="button" class="icon-action danger" data-action="delete-payment" data-id="${C.escapeHtml(p.id)}" aria-label="Delete">${ICON.trash}</button>
                   </div>
                 </div>
@@ -1763,11 +1959,12 @@
         <span class="text-muted" style="font-size:0.82rem;">${m.isSettled ? 'Loan fully settled' : `Next due: <strong>${C.formatDisplayDate(m.nextDueDate)}</strong>`}</span>
       </div>
       <div class="details-grid">
-        <div class="detail-tile"><span>Remaining Principal</span><strong class="tabular">${C.formatINR(m.remainingPrincipal)}</strong></div>
-        <div class="detail-tile"><span>Monthly Interest</span><strong class="tabular">${C.formatINR(m.monthlyInterest)}</strong></div>
-        <div class="detail-tile"><span>Pending Interest</span><strong class="tabular ${m.pendingInterest > EPS ? 'text-danger' : ''}">${C.formatINR(m.pendingInterest)}</strong></div>
-        <div class="detail-tile"><span>Interest Collected</span><strong class="tabular text-emerald">${C.formatINR(m.totalInterestPaid)}</strong></div>
+        <div class="detail-tile"><span>Remaining Principal</span><strong class="tabular">${fmtLoanMoney(m.remainingPrincipal, loan)}</strong></div>
+        <div class="detail-tile"><span>${loan.interestMode === 'emi' ? 'Monthly EMI' : 'Period Interest'}</span><strong class="tabular">${fmtLoanMoney(loan.interestMode === 'emi' ? m.emiAmount : m.monthlyInterest, loan)}</strong></div>
+        <div class="detail-tile"><span>Pending Interest</span><strong class="tabular ${m.pendingInterest > EPS ? 'text-danger' : ''}">${fmtLoanMoney(m.pendingInterest, loan)}</strong></div>
+        <div class="detail-tile"><span>Early Closure Payoff</span><strong class="tabular text-emerald">${fmtLoanMoney(m.payoffAmount, loan)}</strong></div>
       </div>
+      ${m.pendingPenalty > EPS ? `<div class="details-note-box" style="border-color:var(--warning-border);background:var(--warning-bg);color:var(--warning);"><strong>Late Penalty Pending:</strong> ${fmtLoanMoney(m.pendingPenalty, loan)} (${loan.graceDays || 0}d grace)</div>` : ''}
       ${loan.note ? `<div class="details-note-box"><strong>Note:</strong> ${C.escapeHtml(loan.note)}</div>` : ''}
       ${elapsedHtml || upcomingHtml ? `<div><div class="details-section-title">Interest Cycle Schedule</div>${elapsedHtml}${upcomingHtml}</div>` : ''}
       <div><div class="details-section-title">Payment History (${paymentsSorted.length})</div><div class="details-history-list">${histHtml}</div></div>
@@ -1826,8 +2023,8 @@
       <div class="receipt-card">
         <div class="receipt-head">
           <div class="text-muted" style="font-size:0.72rem;font-weight:700;text-transform:uppercase;letter-spacing:0.05em;">${C.escapeHtml(settings.lenderName || 'PennyWise Ledger')}</div>
-          <div class="receipt-amount tabular">${C.formatINR(payment.amount)}</div>
-          <div style="font-size:0.8rem;color:var(--text-secondary);">${payment.type === 'principal' ? 'Principal Repayment' : 'Interest Payment'} · ${C.formatDisplayDate(payment.date)}</div>
+          <div class="receipt-amount tabular">${fmtLoanMoney(payment.amount, loan)}</div>
+          <div style="font-size:0.8rem;color:var(--text-secondary);">${payment.type === 'principal' ? 'Principal Repayment' : payment.type === 'penalty' ? 'Late Penalty Payment' : 'Interest Payment'}${payment.reversed ? ' · REVERSED' : ''} · ${C.formatDisplayDate(payment.date)}</div>
         </div>
         <div class="receipt-row"><span>Received From</span><strong>${C.escapeHtml(loan.friendName)}</strong></div>
         <div class="receipt-row"><span>Method</span><strong>${C.escapeHtml(payment.method || 'UPI')}</strong></div>
@@ -1860,20 +2057,48 @@
     openModal($('confirmModal'));
   }
 
+  function reversePayment(paymentId) {
+    const p = data.payments.find((x) => x.id === paymentId);
+    if (!p || p.reversed) return;
+    const loan = data.loans.find((l) => l.id === p.loanId);
+    const name = loan ? loan.friendName : 'this loan';
+    openConfirm({
+      title: 'Reverse payment?',
+      message: `Mark ${fmtLoanMoney(p.amount, loan)} (${p.type}) for ${name} as Reversed? It stays visible for audit history and is excluded from all totals & balances.`,
+      label: 'Reverse Payment',
+      onConfirm: () => {
+        const idx = data.payments.findIndex((x) => x.id === paymentId);
+        if (idx === -1) return;
+        const now = new Date().toISOString();
+        const prev = data.payments[idx];
+        data.payments[idx] = { ...prev, reversed: true, reversedAt: now, reversalReason: 'Reversed by lender', version: (Number(prev.version) || 1) + 1, updatedAt: now };
+        logAudit('payment_reversed', 'payment', paymentId, `Reversed ${fmtLoanMoney(prev.amount, loan)} ${prev.type} payment for ${name}`);
+        persistData();
+        render();
+        if (ui.detailsLoanId && !$('detailsModal').classList.contains('hidden')) renderDetailsModal(ui.detailsLoanId);
+        showToast('Payment reversed & balances recalculated.', 'success');
+      },
+    });
+  }
+
   function deletePayment(paymentId) {
     const p = data.payments.find((x) => x.id === paymentId);
     if (!p) return;
-    const name = data.loans.find((l) => l.id === p.loanId)?.friendName || 'this loan';
+    const loan = data.loans.find((l) => l.id === p.loanId);
+    const name = loan?.friendName || 'this loan';
     openConfirm({
-      title: 'Delete payment entry?',
-      message: `Remove ${C.formatINR(p.amount)} (${p.type}) for ${name} on ${C.formatDisplayDate(p.date)}? Balances will recalculate automatically.`,
-      label: 'Delete Payment',
+      title: 'Move payment to Recycle Bin?',
+      message: `Move ${fmtLoanMoney(p.amount, loan)} (${p.type}) for ${name} on ${C.formatDisplayDate(p.date)} to the Recycle Bin? You can restore it anytime.`,
+      label: 'Move to Trash',
       onConfirm: () => {
+        ensureV5Containers();
+        data.trash.payments.unshift({ ...p, deletedAt: new Date().toISOString(), loanName: name });
         data.payments = data.payments.filter((x) => x.id !== paymentId);
+        logAudit('payment_trashed', 'payment', paymentId, `Moved ${fmtLoanMoney(p.amount, loan)} ${p.type} payment (${name}) to Recycle Bin`);
         persistData({ type: 'payment', id: paymentId });
         render();
         if (ui.detailsLoanId && !$('detailsModal').classList.contains('hidden')) renderDetailsModal(ui.detailsLoanId);
-        showToast('Payment deleted.');
+        showToast('Payment moved to Recycle Bin.');
       },
     });
   }
@@ -1881,35 +2106,199 @@
   function deleteLoan(loanId) {
     const loan = data.loans.find((l) => l.id === loanId);
     if (!loan) return;
-    const count = data.payments.filter((p) => p.loanId === loanId).length;
+    const linkedPayments = data.payments.filter((p) => p.loanId === loanId);
+    const count = linkedPayments.length;
     openConfirm({
-      title: `Delete ${loan.friendName}'s loan?`,
-      message: count > 0 ? `This removes the loan and its ${count} payment records permanently.` : `This removes ${loan.friendName}'s loan permanently.`,
-      label: 'Delete Loan',
+      title: `Move ${loan.friendName}'s loan to Recycle Bin?`,
+      message: count > 0 ? `Moves the loan and its ${count} payment records to the Recycle Bin so you can restore them if needed.` : `Moves ${loan.friendName}'s loan to the Recycle Bin.`,
+      label: 'Move to Trash',
       onConfirm: () => {
-        const removedPayIds = data.payments.filter((p) => p.loanId === loanId).map((p) => p.id);
+        ensureV5Containers();
+        const removedPayIds = linkedPayments.map((p) => p.id);
+        data.trash.loans.unshift({ ...loan, deletedAt: new Date().toISOString(), deletedPayments: linkedPayments });
         data.loans = data.loans.filter((l) => l.id !== loanId);
         data.payments = data.payments.filter((p) => p.loanId !== loanId);
         data.reminders = (data.reminders || []).filter((r) => r.loanId !== loanId);
-        removedPayIds.forEach((pid) => { if (SYNC) SYNC.markDirty({ type: 'payment', id: pid }); });
+        logAudit('loan_trashed', 'loan', loanId, `Moved ${loan.friendName}'s loan (${count} payments) to Recycle Bin`);
+        removedPayIds.forEach((pid) => { if (SYNC) SYNC.markDirty({ type: 'payment', id: pid }, C.getActiveUserId()); });
         persistData({ type: 'loan', id: loanId });
         closeModal($('detailsModal'));
         render();
-        showToast(`Deleted ${loan.friendName}'s loan.`);
+        showToast(`Moved ${loan.friendName}'s loan to Recycle Bin.`);
       },
     });
+  }
+
+  // --- Trash / Recycle Bin Modal ---
+  function openTrashModal(tab) {
+    if (tab) ui.trashTab = tab;
+    renderTrashModal();
+    openModal($('trashModal'));
+  }
+
+  function renderTrashModal() {
+    ensureV5Containers();
+    $('trashLoansCount').textContent = data.trash.loans.length;
+    $('trashPaymentsCount').textContent = data.trash.payments.length;
+    $('trashTabLoans').classList.toggle('active', ui.trashTab === 'loans');
+    $('trashTabPayments').classList.toggle('active', ui.trashTab === 'payments');
+    $('emptyTrashBtn').classList.toggle('hidden', getTrashTotalCount() === 0);
+
+    const body = $('trashListBody');
+    if (ui.trashTab === 'loans') {
+      if (data.trash.loans.length === 0) {
+        body.innerHTML = '<div class="feed-empty">No deleted loans in the Recycle Bin.</div>';
+        return;
+      }
+      body.innerHTML = data.trash.loans.map((l) => `
+        <div class="v5-item-card">
+          <div class="v5-item-meta">
+            <strong>${C.escapeHtml(l.friendName)} · ${fmtLoanMoney(l.principal, l)}</strong>
+            <span>Deleted ${l.deletedAt ? C.formatDisplayDate(l.deletedAt.slice(0, 10)) : 'recently'} · ${(l.deletedPayments || []).length} payment(s)</span>
+          </div>
+          <div class="v5-item-actions">
+            <button type="button" class="btn btn-secondary btn-sm" data-trash-restore-loan="${C.escapeHtml(l.id)}">Restore</button>
+            <button type="button" class="btn btn-ghost btn-sm text-danger" data-trash-purge-loan="${C.escapeHtml(l.id)}">Delete Forever</button>
+          </div>
+        </div>
+      `).join('');
+    } else {
+      if (data.trash.payments.length === 0) {
+        body.innerHTML = '<div class="feed-empty">No deleted payments in the Recycle Bin.</div>';
+        return;
+      }
+      body.innerHTML = data.trash.payments.map((p) => `
+        <div class="v5-item-card">
+          <div class="v5-item-meta">
+            <strong>${C.escapeHtml(p.loanName || 'Loan')} · ${C.formatINR(p.amount)} (${C.escapeHtml(p.type)})</strong>
+            <span>Paid ${C.formatDisplayDate(p.date)} · Deleted ${p.deletedAt ? C.formatDisplayDate(p.deletedAt.slice(0, 10)) : 'recently'}</span>
+          </div>
+          <div class="v5-item-actions">
+            <button type="button" class="btn btn-secondary btn-sm" data-trash-restore-pay="${C.escapeHtml(p.id)}">Restore</button>
+            <button type="button" class="btn btn-ghost btn-sm text-danger" data-trash-purge-pay="${C.escapeHtml(p.id)}">Delete Forever</button>
+          </div>
+        </div>
+      `).join('');
+    }
+  }
+
+  // --- Audit Log Modal ---
+  function openAuditModal() {
+    ensureV5Containers();
+    const list = data.auditLog;
+    $('auditListBody').innerHTML = list.length === 0
+      ? '<div class="feed-empty">No audit events recorded yet.</div>'
+      : list.map((a) => {
+          const cls = a.action.includes('create') || a.action.includes('record') ? 'is-create'
+            : a.action.includes('restore') ? 'is-restore'
+            : a.action.includes('reverse') ? 'is-reverse'
+            : a.action.includes('trash') || a.action.includes('purge') || a.action.includes('delete') ? 'is-delete'
+            : a.action.includes('conflict') ? 'is-conflict' : '';
+          return `
+            <div class="v5-item-card">
+              <div class="v5-item-meta">
+                <strong><span class="audit-badge ${cls}">${C.escapeHtml(a.action.replace(/_/g, ' '))}</span> ${C.escapeHtml(a.summary)}</strong>
+                <span>${new Date(a.createdAt).toLocaleString('en-IN')} · ${C.escapeHtml(a.entityType)}</span>
+              </div>
+            </div>
+          `;
+        }).join('');
+    openModal($('auditModal'));
+  }
+
+  // --- Borrower Portal Link Manager ---
+  function buildBorrowerPortalUrl(token) {
+    const base = location.href.split('#')[0].split('?')[0].replace(/index\.html$/i, '');
+    const prefix = base.endsWith('/') ? base : `${base}/`;
+    return `${prefix}borrower.html?token=${encodeURIComponent(token)}`;
+  }
+
+  function buildBorrowerSnapshot(loan) {
+    const m = C.computeLoanMetrics(loan, data.payments, C.getTodayISO(), settings.dueSoonDays);
+    return {
+      lenderName: settings.lenderName || 'PennyWise Ledger',
+      upiId: settings.upiId || '',
+      friendName: loan.friendName,
+      currency: loan.currency || 'INR',
+      startDate: loan.startDate,
+      rate: loan.rate,
+      interestMode: loan.interestMode || 'reducing',
+      schedule: loan.schedule || 'monthly',
+      originalPrincipal: m.originalPrincipal,
+      remainingPrincipal: m.remainingPrincipal,
+      periodInterest: loan.interestMode === 'emi' ? m.emiAmount : m.monthlyInterest,
+      pendingInterest: m.pendingInterest,
+      pendingPenalty: m.pendingPenalty || 0,
+      payoffAmount: m.payoffAmount,
+      statusText: m.badgeText,
+      isSettled: m.isSettled,
+      nextDueDate: m.isSettled ? null : m.nextDueDate,
+      updatedAt: new Date().toISOString(),
+      payments: m.activePayments.slice().sort((a, b) => b.date.localeCompare(a.date)).map((p) => ({
+        date: p.date,
+        type: p.type,
+        amount: p.amount,
+        method: p.method || 'UPI',
+        refId: p.refId || '',
+      })),
+    };
+  }
+
+  async function openPortalModal(loanId) {
+    const loan = data.loans.find((l) => l.id === loanId);
+    if (!loan) return;
+    $('portalLoanIdInput').value = loanId;
+    $('portalTitle').textContent = `Borrower Portal — ${loan.friendName}`;
+    $('portalGeneratedBox').classList.add('hidden');
+    $('portalLinksList').innerHTML = '<div class="feed-empty">Loading links…</div>';
+    openModal($('portalModal'));
+
+    if (!SYNC || !SYNC.getCurrentUser()) {
+      $('portalLinksList').innerHTML = '<div class="feed-empty">Sign in with your email in Settings to generate live read-only Borrower Portal links.</div>';
+      return;
+    }
+    const res = await SYNC.listPortalLinks(loanId);
+    if (!res.ok) {
+      $('portalLinksList').innerHTML = `<div class="feed-empty">Portal table not enabled yet. Run <code>supabase/migrations/v5_upgrade.sql</code> once in Supabase SQL Editor. (${C.escapeHtml(res.error || '')})</div>`;
+      return;
+    }
+    renderPortalLinksList(res.links, loan);
+  }
+
+  function renderPortalLinksList(links, loan) {
+    if (!links || links.length === 0) {
+      $('portalLinksList').innerHTML = '<div class="feed-empty">No portal links created for this borrower yet.</div>';
+      return;
+    }
+    $('portalLinksList').innerHTML = links.map((lnk) => {
+      const expired = lnk.expires_at && Date.parse(lnk.expires_at) < Date.now();
+      const status = lnk.revoked ? 'Revoked' : expired ? 'Expired' : (lnk.expires_at ? `Active · exp ${C.formatShortDate(lnk.expires_at.slice(0, 10))}` : 'Active · No expiry');
+      const url = buildBorrowerPortalUrl(lnk.token);
+      return `
+        <div class="v5-item-card">
+          <div class="v5-item-meta">
+            <strong>${C.escapeHtml(status)}</strong>
+            <span>Created ${C.formatDisplayDate(lnk.created_at.slice(0, 10))} · Token …${C.escapeHtml(lnk.token.slice(-6))}</span>
+          </div>
+          <div class="v5-item-actions">
+            ${!lnk.revoked && !expired ? `<button type="button" class="btn btn-secondary btn-sm" data-portal-copy="${C.escapeHtml(url)}">Copy</button>` : ''}
+            ${!lnk.revoked ? `<button type="button" class="btn btn-ghost btn-sm text-danger" data-portal-revoke="${C.escapeHtml(lnk.id)}" data-portal-loan="${C.escapeHtml(loan.id)}">Revoke</button>` : ''}
+          </div>
+        </div>
+      `;
+    }).join('');
   }
 
   // --- Exports & Backups ---
 
   function exportLoansCSV() {
     const allMetrics = getMetricsList();
-    const headers = ['Friend Name', 'Phone', 'Category', 'Start Date', 'Original Principal', 'Remaining Principal', 'Rate (%/mo)', 'Method', 'Monthly Interest', 'Accrued Interest', 'Interest Paid', 'Pending Interest', 'Status', 'Next Due Date', 'Note'];
+    const headers = ['Friend Name', 'Phone', 'Category', 'Currency', 'Schedule', 'Start Date', 'Original Principal', 'Remaining Principal', 'Rate (%/mo)', 'Method', 'Period Interest', 'Accrued Interest', 'Interest Paid', 'Pending Interest', 'Pending Penalty', 'Early Payoff', 'Status', 'Next Due Date', 'Note'];
     const rows = allMetrics.map((m) => [
-      m.loan.friendName, m.loan.phone || '', m.loan.category || 'Personal', m.loan.startDate,
+      m.loan.friendName, m.loan.phone || '', m.loan.category || 'Personal', m.loan.currency || 'INR', m.loan.schedule || 'monthly', m.loan.startDate,
       m.originalPrincipal, m.remainingPrincipal, m.loan.rate, m.loan.interestMode,
-      m.monthlyInterest, m.totalAccrued, m.totalInterestPaid, m.pendingInterest,
-      m.badgeText, m.isSettled ? '' : m.nextDueDate || '', m.loan.note || '',
+      m.loan.interestMode === 'emi' ? m.emiAmount : m.monthlyInterest, m.totalAccrued, m.totalInterestPaid, m.pendingInterest,
+      m.pendingPenalty || 0, m.payoffAmount, m.badgeText, m.isSettled ? '' : m.nextDueDate || '', m.loan.note || '',
     ]);
     C.downloadFile(C.toCSV(headers, rows), `pennywise-loans-${C.getTodayISO()}.csv`, 'text/csv;charset=utf-8');
     showToast('Loans ledger exported as CSV.', 'success');
@@ -1917,27 +2306,35 @@
 
   function exportPaymentsCSV() {
     const loanMap = new Map(data.loans.map((l) => [l.id, l]));
-    const headers = ['Date', 'Friend Name', 'Type', 'Amount (INR)', 'Method', 'Reference ID', 'Note', 'Entry ID'];
+    const headers = ['Date', 'Friend Name', 'Type', 'Amount', 'Currency', 'Reversed', 'Method', 'Reference ID', 'Note', 'Entry ID'];
     const rows = data.payments
       .slice()
       .sort((a, b) => b.date.localeCompare(a.date))
-      .map((p) => [p.date, loanMap.get(p.loanId)?.friendName || 'Deleted loan', p.type, p.amount, p.method || 'UPI', p.refId || '', p.note || '', p.id]);
+      .map((p) => {
+        const l = loanMap.get(p.loanId);
+        return [p.date, l?.friendName || 'Deleted loan', p.type, p.amount, l?.currency || 'INR', p.reversed ? 'Yes' : 'No', p.method || 'UPI', p.refId || '', p.note || '', p.id];
+      });
     C.downloadFile(C.toCSV(headers, rows), `pennywise-payments-${C.getTodayISO()}.csv`, 'text/csv;charset=utf-8');
     showToast('Payment history exported as CSV.', 'success');
   }
 
   function exportJsonBackup() {
+    ensureV5Containers();
     const payload = {
       app: 'PennyWise',
-      schemaVersion: 3,
+      schemaVersion: 5,
       exportedAt: new Date().toISOString(),
       loans: data.loans,
       payments: data.payments,
       reminders: data.reminders || [],
+      trash: data.trash,
+      auditLog: data.auditLog,
       settings: { ...settings, security: { pinEnabled: false, pinSalt: '', pinHash: '', pinLength: 4, autoLockMinutes: 5 } }, // never export PIN hash
     };
     C.downloadFile(JSON.stringify(payload, null, 2), `pennywise-backup-${C.getTodayISO()}.json`, 'application/json');
     settings.lastBackupAt = new Date().toISOString();
+    logAudit('backup_exported', 'system', '', `Exported JSON backup (${data.loans.length} loans, ${data.payments.length} payments)`);
+    persistData();
     persistSettings();
     render();
     showToast('Complete JSON backup downloaded.', 'success');
@@ -1955,9 +2352,13 @@
         const validLoans = parsed.loans.map(C.normalizeLoan).filter(Boolean);
         const validPayments = parsed.payments.map(C.normalizePayment).filter(Boolean);
         const validReminders = Array.isArray(parsed.reminders) ? parsed.reminders.map(C.normalizeReminder).filter(Boolean) : [];
-        ui.pendingImport = { loans: validLoans, payments: validPayments, reminders: validReminders, settings: parsed.settings || null };
+        const validTrash = parsed.trash && typeof parsed.trash === 'object'
+          ? { loans: Array.isArray(parsed.trash.loans) ? parsed.trash.loans : [], payments: Array.isArray(parsed.trash.payments) ? parsed.trash.payments : [] }
+          : { loans: [], payments: [] };
+        const validAudit = Array.isArray(parsed.auditLog) ? parsed.auditLog.map(C.normalizeAuditEntry).filter(Boolean) : [];
+        ui.pendingImport = { loans: validLoans, payments: validPayments, reminders: validReminders, trash: validTrash, auditLog: validAudit, settings: parsed.settings || null };
 
-        $('importSummaryText').textContent = `Backup contains ${validLoans.length} valid loan(s) and ${validPayments.length} payment record(s). Would you like to merge with your current data or replace everything?`;
+        $('importSummaryText').textContent = `Backup contains ${validLoans.length} valid loan(s) and ${validPayments.length} payment record(s). Merge (duplicate-proof) or replace everything?`;
         openModal($('importModal'));
       } catch {
         showToast('Invalid JSON backup file.', 'error');
@@ -1973,7 +2374,13 @@
     C.savePreImportSnapshot(data, settings);
 
     if (mode === 'replace') {
-      data = { loans: ui.pendingImport.loans, payments: ui.pendingImport.payments, reminders: ui.pendingImport.reminders || [] };
+      data = {
+        loans: ui.pendingImport.loans,
+        payments: ui.pendingImport.payments,
+        reminders: ui.pendingImport.reminders || [],
+        trash: ui.pendingImport.trash || { loans: [], payments: [] },
+        auditLog: ui.pendingImport.auditLog || [],
+      };
       if (ui.pendingImport.settings) {
         const keepSec = settings.security;
         settings = C.normalizeSettings(ui.pendingImport.settings);
@@ -1981,6 +2388,7 @@
         persistSettings();
       }
     } else {
+      ensureV5Containers();
       const existingLoanIds = new Set(data.loans.map((l) => l.id));
       const existingPayIds = new Set(data.payments.map((p) => p.id));
       const existingRemIds = new Set((data.reminders || []).map((r) => r.id));
@@ -1989,6 +2397,7 @@
       (ui.pendingImport.reminders || []).forEach((r) => { if (!existingRemIds.has(r.id)) data.reminders.push(r); });
     }
 
+    logAudit('backup_imported', 'system', '', `Imported backup (${mode}) — ${data.loans.length} loans, ${data.payments.length} payments`);
     ui.pendingImport = null;
     persistData();
     closeModal($('importModal'));
@@ -2194,10 +2603,117 @@
           const p = data.payments.find((x) => x.id === id);
           if (p) openPaymentModal(p.loanId, p);
         }
+        else if (action === 'reverse-payment') reversePayment(id);
         else if (action === 'delete-payment') deletePayment(id);
         else if (action === 'details') openDetailsModal(id);
         else if (action === 'remind') openReminderModal(id);
         else if (action === 'receipt') openReceiptModal(id);
+        return;
+      }
+
+      // Trash restore & permanent purge actions
+      const rstLoan = e.target.closest('[data-trash-restore-loan]');
+      if (rstLoan) {
+        const tid = rstLoan.dataset.trashRestoreLoan;
+        const item = data.trash.loans.find((l) => l.id === tid);
+        if (item) {
+          const { deletedAt, deletedPayments, ...cleanLoan } = item;
+          cleanLoan.version = (Number(cleanLoan.version) || 1) + 1;
+          cleanLoan.updatedAt = new Date().toISOString();
+          data.loans.unshift(C.normalizeLoan(cleanLoan));
+          (deletedPayments || []).forEach((dp) => {
+            if (!data.payments.some((x) => x.id === dp.id)) data.payments.push(C.normalizePayment({ ...dp, updatedAt: new Date().toISOString() }));
+          });
+          data.trash.loans = data.trash.loans.filter((l) => l.id !== tid);
+          logAudit('loan_restored', 'loan', tid, `Restored loan for ${item.friendName} from Recycle Bin`);
+          persistData();
+          renderTrashModal();
+          render();
+          showToast(`Restored ${item.friendName}'s loan!`, 'success');
+        }
+        return;
+      }
+      const prgLoan = e.target.closest('[data-trash-purge-loan]');
+      if (prgLoan) {
+        const tid = prgLoan.dataset.trashPurgeLoan;
+        openConfirm({
+          title: 'Permanently delete loan?',
+          message: 'This cannot be undone. The loan will be permanently removed from the Recycle Bin.',
+          label: 'Delete Forever',
+          onConfirm: () => {
+            data.trash.loans = data.trash.loans.filter((l) => l.id !== tid);
+            logAudit('loan_purged', 'loan', tid, 'Permanently deleted loan from Recycle Bin');
+            persistData();
+            renderTrashModal();
+            render();
+            showToast('Loan permanently deleted.');
+          },
+        });
+        return;
+      }
+      const rstPay = e.target.closest('[data-trash-restore-pay]');
+      if (rstPay) {
+        const tid = rstPay.dataset.trashRestorePay;
+        const item = data.trash.payments.find((p) => p.id === tid);
+        if (item) {
+          const { deletedAt, loanName, ...cleanPay } = item;
+          cleanPay.version = (Number(cleanPay.version) || 1) + 1;
+          cleanPay.updatedAt = new Date().toISOString();
+          data.payments.push(C.normalizePayment(cleanPay));
+          data.trash.payments = data.trash.payments.filter((p) => p.id !== tid);
+          logAudit('payment_restored', 'payment', tid, `Restored ${C.formatINR(item.amount)} payment from Recycle Bin`);
+          persistData();
+          renderTrashModal();
+          render();
+          showToast('Payment restored!', 'success');
+        }
+        return;
+      }
+      const prgPay = e.target.closest('[data-trash-purge-pay]');
+      if (prgPay) {
+        const tid = prgPay.dataset.trashPurgePay;
+        openConfirm({
+          title: 'Permanently delete payment?',
+          message: 'This cannot be undone. The payment will be permanently removed from the Recycle Bin.',
+          label: 'Delete Forever',
+          onConfirm: () => {
+            data.trash.payments = data.trash.payments.filter((p) => p.id !== tid);
+            logAudit('payment_purged', 'payment', tid, 'Permanently deleted payment from Recycle Bin');
+            persistData();
+            renderTrashModal();
+            render();
+            showToast('Payment permanently deleted.');
+          },
+        });
+        return;
+      }
+
+      // Borrower Portal link actions
+      const pCopy = e.target.closest('[data-portal-copy]');
+      if (pCopy) {
+        C.copyText(pCopy.dataset.portalCopy).then((ok) => showToast(ok ? 'Portal link copied!' : 'Could not copy.', ok ? 'success' : 'error'));
+        return;
+      }
+      const pRev = e.target.closest('[data-portal-revoke]');
+      if (pRev && SYNC) {
+        const linkId = pRev.dataset.portalRevoke;
+        const loanId = pRev.dataset.portalLoan;
+        openConfirm({
+          title: 'Revoke borrower link?',
+          message: 'Anyone using this link will immediately lose access to the statement.',
+          label: 'Revoke Link',
+          onConfirm: async () => {
+            const res = await SYNC.revokePortalLink(linkId);
+            if (res.ok) {
+              logAudit('portal_revoked', 'loan', loanId, 'Revoked Borrower Portal share link');
+              persistData();
+              openPortalModal(loanId);
+              showToast('Portal link revoked.', 'success');
+            } else {
+              showToast(`Could not revoke: ${res.error}`, 'error');
+            }
+          },
+        });
         return;
       }
 
@@ -2444,14 +2960,114 @@
     });
 
     // Forms: Loan & Payment
-    ['principalInput', 'rateInput', 'startDateInput'].forEach((id) => $(id).addEventListener('input', updateLoanPreview));
+    ['principalInput', 'rateInput', 'startDateInput', 'interestModeInput', 'scheduleInput', 'currencyInput', 'tenureMonthsInput', 'penaltyTypeInput', 'penaltyValueInput', 'graceDaysInput'].forEach((id) => {
+      const el = $(id);
+      if (el) {
+        el.addEventListener('input', updateLoanPreview);
+        el.addEventListener('change', updateLoanPreview);
+      }
+    });
     $('loanForm').addEventListener('submit', handleLoanSubmit);
 
     $('payTypeInterest').addEventListener('click', () => setPaymentType('interest', null, !$('paymentEditIdInput').value));
     $('payTypePrincipal').addEventListener('click', () => setPaymentType('principal', null, !$('paymentEditIdInput').value));
+    if ($('payTypePenalty')) $('payTypePenalty').addEventListener('click', () => setPaymentType('penalty', null, !$('paymentEditIdInput').value));
     $('paymentAmountInput').addEventListener('input', updatePaymentEffect);
     $('alsoSettleInterestCheck').addEventListener('change', updatePaymentEffect);
     $('paymentForm').addEventListener('submit', handlePaymentSubmit);
+
+    // Trash, Audit & Borrower Portal modal buttons
+    if ($('histTrashBtn')) $('histTrashBtn').addEventListener('click', () => openTrashModal('payments'));
+    if ($('setOpenTrashBtn')) $('setOpenTrashBtn').addEventListener('click', () => openTrashModal('loans'));
+    if ($('trashTabLoans')) $('trashTabLoans').addEventListener('click', () => { ui.trashTab = 'loans'; renderTrashModal(); });
+    if ($('trashTabPayments')) $('trashTabPayments').addEventListener('click', () => { ui.trashTab = 'payments'; renderTrashModal(); });
+    if ($('emptyTrashBtn')) $('emptyTrashBtn').addEventListener('click', () => {
+      openConfirm({
+        title: 'Empty Recycle Bin?',
+        message: 'Permanently delete all trashed loans and payments? This cannot be undone.',
+        label: 'Empty Trash',
+        onConfirm: () => {
+          data.trash = { loans: [], payments: [] };
+          logAudit('trash_emptied', 'system', '', 'Emptied Recycle Bin permanently');
+          persistData();
+          renderTrashModal();
+          render();
+          showToast('Recycle Bin emptied.');
+        },
+      });
+    });
+
+    if ($('setOpenAuditBtn')) $('setOpenAuditBtn').addEventListener('click', openAuditModal);
+    if ($('exportAuditCsvBtn')) $('exportAuditCsvBtn').addEventListener('click', () => {
+      ensureV5Containers();
+      const csv = C.toCSV(['Timestamp', 'Action', 'Entity Type', 'Entity ID', 'Summary'], data.auditLog.map((a) => [a.createdAt, a.action, a.entityType, a.entityId, a.summary]));
+      C.downloadFile(csv, `pennywise-audit-${C.getTodayISO()}.csv`, 'text/csv;charset=utf-8');
+      showToast('Audit log exported as CSV.', 'success');
+    });
+
+    if ($('detailsPortalBtn')) $('detailsPortalBtn').addEventListener('click', () => { if (ui.detailsLoanId) openPortalModal(ui.detailsLoanId); });
+    if ($('generatePortalLinkBtn')) $('generatePortalLinkBtn').addEventListener('click', async () => {
+      const loanId = $('portalLoanIdInput').value;
+      const loan = data.loans.find((l) => l.id === loanId);
+      if (!loan || !SYNC) return;
+      if (!SYNC.getCurrentUser()) { showToast('Sign in first to generate shareable portal links.', 'error'); return; }
+      const days = Number($('portalExpirySelect').value) || 0;
+      const snapshot = buildBorrowerSnapshot(loan);
+      const res = await SYNC.createPortalLink(loanId, days, snapshot);
+      if (!res.ok) {
+        showToast(`Could not create link: ${res.error}`, 'error');
+        return;
+      }
+      const url = buildBorrowerPortalUrl(res.link.token);
+      $('portalLinkOutput').value = url;
+      $('portalGeneratedBox').classList.remove('hidden');
+      const phone = C.normalizePhoneForLink(loan.phone);
+      const msg = `Hi ${loan.friendName}, here is your read-only PennyWise loan statement:\n${url}`;
+      $('sharePortalWaLink').href = phone ? `https://wa.me/${phone}?text=${encodeURIComponent(msg)}` : `https://wa.me/?text=${encodeURIComponent(msg)}`;
+      logAudit('portal_created', 'loan', loanId, `Created read-only portal link for ${loan.friendName} (${days > 0 ? `${days}d` : 'no expiry'})`);
+      persistData();
+      const listRes = await SYNC.listPortalLinks(loanId);
+      if (listRes.ok) renderPortalLinksList(listRes.links, loan);
+      showToast('Read-only Borrower Portal link created!', 'success');
+    });
+    if ($('copyPortalLinkBtn')) $('copyPortalLinkBtn').addEventListener('click', async () => {
+      const ok = await C.copyText($('portalLinkOutput').value);
+      showToast(ok ? 'Link copied!' : 'Copy failed.', ok ? 'success' : 'error');
+    });
+
+    if ($('enablePushBtn')) $('enablePushBtn').addEventListener('click', async () => {
+      const noteEl = $('pushStatusNote');
+      if (!('Notification' in window) || !('serviceWorker' in navigator)) {
+        if (noteEl) noteEl.textContent = 'Web Push is not supported in this browser.';
+        return;
+      }
+      const perm = await Notification.requestPermission();
+      if (perm !== 'granted') {
+        if (noteEl) noteEl.textContent = 'Permission denied. Allow notifications in browser settings.';
+        return;
+      }
+      settings.browserNotifications = true;
+      persistSettings();
+      const vapidKey = window.PW && window.PW.cloudConfig && window.PW.cloudConfig.vapidPublicKey;
+      if (!vapidKey) {
+        if (noteEl) noteEl.textContent = 'Browser alerts enabled! Add your VAPID public key (see supabase/DEPLOYMENT_V5.md) for closed-app background push.';
+        showToast('Browser alerts enabled!', 'success');
+        return;
+      }
+      try {
+        const reg = await navigator.serviceWorker.ready;
+        const pad = '='.repeat((4 - (vapidKey.length % 4)) % 4);
+        const b64 = (vapidKey + pad).replace(/-/g, '+').replace(/_/g, '/');
+        const raw = atob(b64);
+        const keyBytes = Uint8Array.from([...raw].map((c) => c.charCodeAt(0)));
+        const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes });
+        if (SYNC && SYNC.getCurrentUser()) await SYNC.savePushSubscription(sub.toJSON());
+        if (noteEl) noteEl.textContent = 'Closed-app PWA Push subscribed & active!';
+        showToast('PWA Push notifications enabled!', 'success');
+      } catch (err) {
+        if (noteEl) noteEl.textContent = `Push setup error: ${err.message}`;
+      }
+    });
 
     // Details footer buttons
     $('detailsRecordBtn').addEventListener('click', () => { if (ui.detailsLoanId) openPaymentModal(ui.detailsLoanId, null); });
@@ -2501,6 +3117,7 @@
       settings.dueSoonDays = Math.min(14, Math.max(1, Math.round(Number($('setDueSoonDays').value) || 3)));
       settings.defaultPaymentMethod = $('setDefaultMethod').value;
       settings.compactNumbers = $('setCompactNumbers').checked;
+      if ($('setDailyReminderTime')) settings.dailyReminderTime = $('setDailyReminderTime').value || '09:00';
 
       const wantNotif = $('setBrowserNotifs').checked;
       if (wantNotif && 'Notification' in window) {
@@ -2626,7 +3243,7 @@
     // Start cleanly in guest/local namespace; never load another user's cached records
     C.setActiveUser(null);
     data = C.loadData(null);
-    if (!Array.isArray(data.reminders)) data.reminders = [];
+    ensureV5Containers();
     settings = C.loadSettings(null);
     populateStaticSelects();
     bindEvents();

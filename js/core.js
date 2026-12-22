@@ -91,6 +91,15 @@
 
   const CATEGORIES = ['Personal', 'Business', 'Emergency', 'Family', 'Travel', 'Education', 'Other'];
   const PAYMENT_METHODS = ['UPI', 'Cash', 'Bank Transfer', 'Cheque', 'Other'];
+  const INTEREST_MODES = ['reducing', 'flat', 'daily', 'compound', 'emi'];
+  const SCHEDULES = ['monthly', 'biweekly', 'weekly', 'quarterly'];
+  const CURRENCIES = {
+    INR: { symbol: '₹', locale: 'en-IN', code: 'INR' },
+    USD: { symbol: '$', locale: 'en-US', code: 'USD' },
+    EUR: { symbol: '€', locale: 'en-IE', code: 'EUR' },
+    GBP: { symbol: '£', locale: 'en-GB', code: 'GBP' },
+  };
+  const MAX_AUDIT_ENTRIES = 250;
 
   const DEFAULT_SETTINGS = {
     lenderName: '',
@@ -101,6 +110,7 @@
     compactNumbers: false,
     reminderTone: 'friendly', // 'friendly' | 'polite' | 'formal'
     browserNotifications: false,
+    dailyReminderTime: '09:00',
     loansLayout: 'cards', // 'cards' | 'table'
     requireApproval: true,
     lastBackupAt: null,
@@ -170,10 +180,61 @@
     year: 'numeric',
   });
 
-  // --- Numeric & Formatting Helpers ---
+  // --- Numeric & Exact Minor-Unit (Paise/Cents) Decimal Arithmetic ---
+
+  function toMinor(val) {
+    return Math.round((Number(val) || 0) * 100);
+  }
+
+  function fromMinor(minor) {
+    return Math.round(Number(minor) || 0) / 100;
+  }
+
+  function addMoney(a, b) {
+    return fromMinor(toMinor(a) + toMinor(b));
+  }
+
+  function subMoney(a, b) {
+    return fromMinor(toMinor(a) - toMinor(b));
+  }
+
+  function mulPercent(amount, pct) {
+    return fromMinor(Math.round((toMinor(amount) * (Number(pct) || 0)) / 100));
+  }
 
   function round2(val) {
-    return Math.round((Number(val) + Number.EPSILON) * 100) / 100;
+    return fromMinor(toMinor(val));
+  }
+
+  function formatMoneyCurrency(amount, currencyCode, opts) {
+    const code = CURRENCIES[currencyCode] ? currencyCode : 'INR';
+    if (code === 'INR') return formatINR(amount, opts);
+    const meta = CURRENCIES[code];
+    const num = round2(Number(amount) || 0);
+    const hasFrac = Math.abs(Math.abs(num) - Math.round(Math.abs(num))) >= 0.005;
+    return new Intl.NumberFormat(meta.locale, {
+      style: 'currency',
+      currency: code,
+      minimumFractionDigits: hasFrac ? 2 : 0,
+      maximumFractionDigits: hasFrac ? 2 : 0,
+    }).format(num);
+  }
+
+  function calcMonthlyEMI(principal, monthlyRatePct, tenureMonths) {
+    const P = Number(principal) || 0;
+    const n = Math.max(1, Math.round(Number(tenureMonths) || 12));
+    const r = (Number(monthlyRatePct) || 0) / 100;
+    if (P <= 0) return 0;
+    if (r <= 0) return round2(P / n);
+    const factor = Math.pow(1 + r, n);
+    return round2((P * r * factor) / (factor - 1));
+  }
+
+  function advanceScheduleDate(startISO, stepIndex, schedule) {
+    if (schedule === 'weekly') return addDaysISO(startISO, stepIndex * 7);
+    if (schedule === 'biweekly') return addDaysISO(startISO, stepIndex * 14);
+    if (schedule === 'quarterly') return addMonthsAnchored(startISO, stepIndex * 3);
+    return addMonthsAnchored(startISO, stepIndex);
   }
 
   function formatINR(amount, opts) {
@@ -353,7 +414,13 @@
       return null;
     }
     const category = CATEGORIES.includes(raw.category) ? raw.category : 'Personal';
-    const interestMode = raw.interestMode === 'flat' ? 'flat' : 'reducing';
+    const interestMode = INTEREST_MODES.includes(raw.interestMode) ? raw.interestMode : 'reducing';
+    const schedule = SCHEDULES.includes(raw.schedule) ? raw.schedule : 'monthly';
+    const currency = CURRENCIES[raw.currency] ? raw.currency : 'INR';
+    const penaltyType = ['none', 'fixed_per_day', 'pct_per_month'].includes(raw.penaltyType) ? raw.penaltyType : 'none';
+    const penaltyValue = Math.max(0, round2(Number(raw.penaltyValue) || 0));
+    const graceDays = Math.min(60, Math.max(0, Math.round(Number(raw.graceDays) || 0)));
+    const tenureMonths = Math.min(360, Math.max(1, Math.round(Number(raw.tenureMonths) || 12)));
     const arSrc = raw.autoRemind && typeof raw.autoRemind === 'object' ? raw.autoRemind : {};
     const channel = ['whatsapp', 'email', 'both'].includes(arSrc.channel) ? arSrc.channel : 'whatsapp';
     return {
@@ -365,8 +432,15 @@
       rate,
       startDate,
       interestMode,
+      schedule,
+      currency,
+      tenureMonths,
+      penaltyType,
+      penaltyValue,
+      graceDays,
       category,
       note: String(raw.note || '').trim().slice(0, 200),
+      version: Math.max(1, Math.round(Number(raw.version) || 1)),
       autoRemind: {
         enabled: Boolean(arSrc.enabled),
         daysBefore: Math.min(14, Math.max(0, Math.round(arSrc.daysBefore !== undefined ? Number(arSrc.daysBefore) : 3))),
@@ -401,7 +475,7 @@
   function normalizePayment(raw) {
     if (!raw || typeof raw !== 'object') return null;
     const loanId = String(raw.loanId || '').trim();
-    const type = raw.type === 'principal' ? 'principal' : raw.type === 'interest' ? 'interest' : '';
+    const type = ['principal', 'interest', 'penalty'].includes(raw.type) ? raw.type : '';
     const amount = round2(Number(raw.amount));
     const date = String(raw.date || '').trim();
     if (!loanId || !type || !Number.isFinite(amount) || amount <= 0 || !parseLocalDate(date)) {
@@ -417,9 +491,54 @@
       method,
       refId: String(raw.refId || '').trim().slice(0, 60),
       note: String(raw.note || '').trim().slice(0, 200),
+      reversed: Boolean(raw.reversed),
+      reversedAt: raw.reversedAt || null,
+      reversalReason: String(raw.reversalReason || '').slice(0, 140),
+      version: Math.max(1, Math.round(Number(raw.version) || 1)),
       createdAt: raw.createdAt || new Date().toISOString(),
       updatedAt: raw.updatedAt || raw.createdAt || new Date().toISOString(),
     };
+  }
+
+  function normalizeAuditEntry(raw) {
+    if (!raw || typeof raw !== 'object' || !raw.action) return null;
+    return {
+      id: String(raw.id || uid('aud')),
+      action: String(raw.action).slice(0, 60),
+      entityType: String(raw.entityType || 'system').slice(0, 30),
+      entityId: String(raw.entityId || '').slice(0, 80),
+      summary: String(raw.summary || '').slice(0, 240),
+      details: raw.details && typeof raw.details === 'object' ? raw.details : null,
+      createdAt: raw.createdAt || new Date().toISOString(),
+    };
+  }
+
+  function appendAudit(auditLog, action, entityType, entityId, summary, details) {
+    const list = Array.isArray(auditLog) ? auditLog.slice() : [];
+    list.unshift({
+      id: uid('aud'),
+      action,
+      entityType,
+      entityId: entityId || '',
+      summary,
+      details: details || null,
+      createdAt: new Date().toISOString(),
+    });
+    return list.slice(0, MAX_AUDIT_ENTRIES);
+  }
+
+  function findDuplicatePayments(payments, candidate, excludeId) {
+    if (!candidate || !candidate.loanId || !candidate.type || !candidate.date) return [];
+    const targetAmt = toMinor(candidate.amount);
+    return (payments || []).filter((p) => {
+      if (p.id === excludeId || p.reversed) return false;
+      return (
+        p.loanId === candidate.loanId &&
+        p.type === candidate.type &&
+        p.date === candidate.date &&
+        toMinor(p.amount) === targetAmt
+      );
+    });
   }
 
   function normalizeSettings(raw) {
@@ -436,6 +555,7 @@
       compactNumbers: Boolean(src.compactNumbers),
       reminderTone: ['friendly', 'polite', 'formal'].includes(src.reminderTone) ? src.reminderTone : 'friendly',
       browserNotifications: Boolean(src.browserNotifications),
+      dailyReminderTime: /^\d{2}:\d{2}$/.test(String(src.dailyReminderTime || '')) ? String(src.dailyReminderTime) : '09:00',
       loansLayout: src.loansLayout === 'table' ? 'table' : 'cards',
       lastBackupAt: src.lastBackupAt || null,
       dismissedAlerts: src.dismissedAlerts && typeof src.dismissedAlerts === 'object' ? { ...src.dismissedAlerts } : {},
@@ -453,15 +573,21 @@
     try {
       const keys = getScopedKeys(userIdOverride);
       const raw = global.localStorage.getItem(keys.data);
-      if (!raw) return { loans: [], payments: [], reminders: [] };
+      if (!raw) return { loans: [], payments: [], reminders: [], trash: { loans: [], payments: [] }, auditLog: [] };
       const parsed = JSON.parse(raw);
       const loans = Array.isArray(parsed && parsed.loans) ? parsed.loans.map(normalizeLoan).filter(Boolean) : [];
       const payments = Array.isArray(parsed && parsed.payments) ? parsed.payments.map(normalizePayment).filter(Boolean) : [];
       const reminders = Array.isArray(parsed && parsed.reminders) ? parsed.reminders.map(normalizeReminder).filter(Boolean) : [];
-      return { loans, payments, reminders };
+      const trashSrc = parsed && parsed.trash && typeof parsed.trash === 'object' ? parsed.trash : {};
+      const trash = {
+        loans: Array.isArray(trashSrc.loans) ? trashSrc.loans : [],
+        payments: Array.isArray(trashSrc.payments) ? trashSrc.payments : [],
+      };
+      const auditLog = Array.isArray(parsed && parsed.auditLog) ? parsed.auditLog.map(normalizeAuditEntry).filter(Boolean) : [];
+      return { loans, payments, reminders, trash, auditLog };
     } catch (err) {
       console.error('PennyWise: failed to load data:', err);
-      return { loans: [], payments: [], reminders: [], loadError: err.message };
+      return { loans: [], payments: [], reminders: [], trash: { loans: [], payments: [] }, auditLog: [], loadError: err.message };
     }
   }
 
@@ -470,12 +596,14 @@
       const uid = userIdOverride !== undefined ? (userIdOverride ? String(userIdOverride).trim() : null) : activeUserId;
       const keys = getScopedKeys(uid);
       const payload = {
-        schemaVersion: 4,
+        schemaVersion: 5,
         ownerId: uid || 'guest',
         updatedAt: new Date().toISOString(),
         loans: data.loans || [],
         payments: data.payments || [],
         reminders: data.reminders || [],
+        trash: data.trash || { loans: [], payments: [] },
+        auditLog: (data.auditLog || []).slice(0, MAX_AUDIT_ENTRIES),
       };
       global.localStorage.setItem(keys.data, JSON.stringify(payload));
       return true;
@@ -570,91 +698,200 @@
     };
   }
 
-  // --- Core Financial Math Engine ---
+  // --- Core Financial Math Engine (Simple, Flat, Daily Pro-Rata, Compound, EMI, Penalties, Reversals) ---
 
   function computeLoanMetrics(loan, allPayments, todayISO, dueSoonDays) {
     const today = todayISO || getTodayISO();
     const threshold = Number.isFinite(Number(dueSoonDays)) ? Number(dueSoonDays) : 3;
+    const mode = INTEREST_MODES.includes(loan.interestMode) ? loan.interestMode : 'reducing';
+    const schedule = SCHEDULES.includes(loan.schedule) ? loan.schedule : 'monthly';
+    const isFlat = mode === 'flat';
+    const isDaily = mode === 'daily';
+    const isCompound = mode === 'compound';
+    const isEmi = mode === 'emi';
 
     const loanPayments = allPayments
       .filter((p) => p.loanId === loan.id)
       .sort((a, b) => a.date.localeCompare(b.date) || (a.createdAt || '').localeCompare(b.createdAt || ''));
 
-    const principalPayments = loanPayments.filter((p) => p.type === 'principal');
-    const interestPayments = loanPayments.filter((p) => p.type === 'interest');
+    // Reversed payments remain visible in history for auditability, excluded from totals
+    const activePayments = loanPayments.filter((p) => !p.reversed);
+    const principalPayments = activePayments.filter((p) => p.type === 'principal');
+    const interestPayments = activePayments.filter((p) => p.type === 'interest');
+    const penaltyPayments = activePayments.filter((p) => p.type === 'penalty');
 
     const originalPrincipal = round2(Number(loan.principal) || 0);
     const rate = Number(loan.rate) || 0;
-    const isFlat = loan.interestMode === 'flat';
 
-    const totalPrincipalRepaid = round2(
-      principalPayments.reduce((sum, p) => sum + (Number(p.amount) || 0), 0)
+    const totalPrincipalRepaid = fromMinor(
+      principalPayments.reduce((sum, p) => sum + toMinor(p.amount), 0)
     );
-    const remainingPrincipal = round2(Math.max(0, originalPrincipal - totalPrincipalRepaid));
-    const totalInterestPaid = round2(
-      interestPayments.reduce((sum, p) => sum + (Number(p.amount) || 0), 0)
+    const remainingPrincipal = fromMinor(Math.max(0, toMinor(originalPrincipal) - toMinor(totalPrincipalRepaid)));
+    const totalInterestPaid = fromMinor(
+      interestPayments.reduce((sum, p) => sum + toMinor(p.amount), 0)
     );
+    const totalPenaltyPaid = fromMinor(
+      penaltyPayments.reduce((sum, p) => sum + toMinor(p.amount), 0)
+    );
+
+    const tenureMonths = Math.max(1, Math.round(Number(loan.tenureMonths) || 12));
+    const emiAmount = isEmi ? calcMonthlyEMI(originalPrincipal, rate, tenureMonths) : 0;
 
     const interestBasePrincipal = isFlat ? (remainingPrincipal > EPS ? originalPrincipal : 0) : remainingPrincipal;
-    const monthlyInterest = round2(interestBasePrincipal * (rate / 100));
-    const originalMonthlyInterest = round2(originalPrincipal * (rate / 100));
+    const monthlyInterest = mulPercent(interestBasePrincipal, rate);
+    const originalMonthlyInterest = mulPercent(originalPrincipal, rate);
 
     function principalAt(dateISO) {
-      const repaidByThen = principalPayments
+      const repaidMinor = principalPayments
         .filter((p) => p.date <= dateISO)
-        .reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
-      return round2(Math.max(0, originalPrincipal - repaidByThen));
+        .reduce((sum, p) => sum + toMinor(p.amount), 0);
+      return fromMinor(Math.max(0, toMinor(originalPrincipal) - repaidMinor));
     }
 
     const accruedCycles = [];
-    let cumAccrued = 0;
+    let cumAccruedMinor = 0;
+    let runningCompoundBalance = originalPrincipal;
     let k = 1;
-    const MAX_CYCLES = 1200;
+    const MAX_CYCLES = isEmi ? tenureMonths : 1200;
 
-    while (k <= MAX_CYCLES) {
-      const periodStart = addMonthsAnchored(loan.startDate, k - 1);
-      const dueDate = addMonthsAnchored(loan.startDate, k);
-      if (dueDate > today) break;
+    if (isDaily) {
+      // Exact daily pro-rata simple interest across every elapsed day (leap-year accurate)
+      while (k <= MAX_CYCLES) {
+        const periodStart = advanceScheduleDate(loan.startDate, k - 1, schedule);
+        const dueDate = advanceScheduleDate(loan.startDate, k, schedule);
+        if (periodStart >= today) break;
 
-      const remAtStart = principalAt(periodStart);
-      if (remAtStart <= EPS) {
+        const effectiveEnd = dueDate <= today ? dueDate : today;
+        const totalDaysInCycle = Math.max(1, diffDays(periodStart, dueDate));
+        const elapsedDays = Math.max(0, diffDays(periodStart, effectiveEnd));
+        if (elapsedDays <= 0) break;
+
+        let cycleIntMinor = 0;
+        for (let d = 0; d < elapsedDays; d++) {
+          const dayISO = addDaysISO(periodStart, d);
+          const bal = principalAt(dayISO);
+          if (bal > EPS) {
+            const divisor = schedule === 'weekly' ? 7 : schedule === 'biweekly' ? 14 : schedule === 'quarterly' ? 91.25 : totalDaysInCycle;
+            cycleIntMinor += Math.round((toMinor(bal) * (rate / divisor)) / 100);
+          }
+        }
+        const cycleInterest = fromMinor(cycleIntMinor);
+        cumAccruedMinor += cycleIntMinor;
+        accruedCycles.push({
+          cycle: k,
+          periodStart,
+          dueDate,
+          principal: principalAt(periodStart),
+          interest: cycleInterest,
+          cumulative: fromMinor(cumAccruedMinor),
+          partialPeriod: effectiveEnd < dueDate,
+          elapsedDays,
+          totalDaysInCycle,
+          covered: fromMinor(Math.max(0, Math.min(cycleIntMinor, toMinor(totalInterestPaid) - (cumAccruedMinor - cycleIntMinor)))),
+        });
+        if (dueDate > today) break;
         k++;
-        continue;
       }
+    } else if (isCompound) {
+      // Monthly compound interest: unpaid accrued interest compounds into the next cycle
+      let paidMinorRemaining = toMinor(totalInterestPaid);
+      while (k <= MAX_CYCLES) {
+        const periodStart = advanceScheduleDate(loan.startDate, k - 1, schedule);
+        const dueDate = advanceScheduleDate(loan.startDate, k, schedule);
+        if (dueDate > today) break;
 
-      const cycleBase = isFlat ? originalPrincipal : remAtStart;
-      const cycleInterest = round2(cycleBase * (rate / 100));
-      cumAccrued = round2(cumAccrued + cycleInterest);
+        const remAtStart = principalAt(periodStart);
+        if (remAtStart <= EPS) { k++; continue; }
 
-      accruedCycles.push({
-        cycle: k,
-        periodStart,
-        dueDate,
-        principal: cycleBase,
-        interest: cycleInterest,
-        cumulative: cumAccrued,
-        covered: Math.max(0, Math.min(cycleInterest, round2(totalInterestPaid - (cumAccrued - cycleInterest)))),
-      });
+        const unpaidPriorInt = fromMinor(Math.max(0, cumAccruedMinor - toMinor(totalInterestPaid)));
+        const compoundBase = addMoney(remAtStart, unpaidPriorInt);
+        runningCompoundBalance = compoundBase;
+        const cycleInterest = mulPercent(compoundBase, rate);
+        const cycleIntMinor = toMinor(cycleInterest);
+        cumAccruedMinor += cycleIntMinor;
 
-      k++;
+        const coveredMinor = Math.max(0, Math.min(cycleIntMinor, paidMinorRemaining));
+        paidMinorRemaining = Math.max(0, paidMinorRemaining - coveredMinor);
+
+        accruedCycles.push({
+          cycle: k,
+          periodStart,
+          dueDate,
+          principal: compoundBase,
+          interest: cycleInterest,
+          cumulative: fromMinor(cumAccruedMinor),
+          covered: fromMinor(coveredMinor),
+        });
+        k++;
+      }
+    } else if (isEmi) {
+      // Fixed monthly EMI amortization schedule
+      let simBal = originalPrincipal;
+      while (k <= MAX_CYCLES) {
+        const periodStart = advanceScheduleDate(loan.startDate, k - 1, 'monthly');
+        const dueDate = advanceScheduleDate(loan.startDate, k, 'monthly');
+        if (dueDate > today || simBal <= EPS) break;
+
+        const cycleInterest = mulPercent(simBal, rate);
+        const cyclePrincipalPortion = round2(Math.min(simBal, Math.max(0, subMoney(emiAmount, cycleInterest))));
+        cumAccruedMinor += toMinor(cycleInterest);
+        accruedCycles.push({
+          cycle: k,
+          periodStart,
+          dueDate,
+          principal: simBal,
+          interest: cycleInterest,
+          principalDue: cyclePrincipalPortion,
+          emi: emiAmount,
+          cumulative: fromMinor(cumAccruedMinor),
+          covered: fromMinor(Math.max(0, Math.min(toMinor(cycleInterest), toMinor(totalInterestPaid) - (cumAccruedMinor - toMinor(cycleInterest))))),
+        });
+        simBal = subMoney(simBal, cyclePrincipalPortion);
+        k++;
+      }
+    } else {
+      // Reducing or flat simple interest
+      while (k <= MAX_CYCLES) {
+        const periodStart = advanceScheduleDate(loan.startDate, k - 1, schedule);
+        const dueDate = advanceScheduleDate(loan.startDate, k, schedule);
+        if (dueDate > today) break;
+
+        const remAtStart = principalAt(periodStart);
+        if (remAtStart <= EPS) { k++; continue; }
+
+        const cycleBase = isFlat ? originalPrincipal : remAtStart;
+        const cycleInterest = mulPercent(cycleBase, rate);
+        const cycleIntMinor = toMinor(cycleInterest);
+        cumAccruedMinor += cycleIntMinor;
+
+        accruedCycles.push({
+          cycle: k,
+          periodStart,
+          dueDate,
+          principal: cycleBase,
+          interest: cycleInterest,
+          cumulative: fromMinor(cumAccruedMinor),
+          covered: fromMinor(Math.max(0, Math.min(cycleIntMinor, toMinor(totalInterestPaid) - (cumAccruedMinor - cycleIntMinor)))),
+        });
+        k++;
+      }
     }
 
-    // Annotate exact payment status per elapsed cycle
     accruedCycles.forEach((c) => {
       c.paid = c.cumulative <= totalInterestPaid + EPS;
       c.partial = !c.paid && c.covered > EPS;
-      c.balance = round2(Math.max(0, c.interest - c.covered));
+      c.balance = round2(Math.max(0, subMoney(c.interest, c.covered)));
     });
 
-    const totalAccrued = round2(cumAccrued);
-    const pendingInterest = round2(Math.max(0, totalAccrued - totalInterestPaid));
-    const advanceInterest = round2(Math.max(0, totalInterestPaid - totalAccrued));
+    const totalAccrued = fromMinor(cumAccruedMinor);
+    const pendingInterest = fromMinor(Math.max(0, cumAccruedMinor - toMinor(totalInterestPaid)));
+    const advanceInterest = fromMinor(Math.max(0, toMinor(totalInterestPaid) - cumAccruedMinor));
     const repaidPct =
       originalPrincipal > 0 ? Math.min(100, round2((totalPrincipalRepaid / originalPrincipal) * 100)) : 0;
 
     let nextDueDate = null;
     let daysUntilDue = null;
-    let status = 'on-track'; // 'overdue' | 'due-soon' | 'interest-only' | 'on-track' | 'settled'
+    let status = 'on-track';
     let badgeText = 'On track';
     let badgeClass = 'badge-on-track';
     let unpaidCycleCount = 0;
@@ -664,11 +901,12 @@
       badgeText = 'Settled';
       badgeClass = 'badge-settled';
     } else if (pendingInterest > EPS) {
-      const unpaidCycles = accruedCycles.filter((c) => c.cumulative > totalInterestPaid + EPS);
-      unpaidCycleCount = unpaidCycles.length;
-      const earliestUnpaid = unpaidCycles[0] || accruedCycles[accruedCycles.length - 1];
+      const fullUnpaid = accruedCycles.filter((c) => !c.partialPeriod && c.cumulative > totalInterestPaid + EPS);
+      const effectiveUnpaid = fullUnpaid.length > 0 ? fullUnpaid : accruedCycles.filter((c) => c.cumulative > totalInterestPaid + EPS);
+      unpaidCycleCount = effectiveUnpaid.length;
+      const earliestUnpaid = effectiveUnpaid[0] || accruedCycles[accruedCycles.length - 1];
 
-      nextDueDate = earliestUnpaid ? earliestUnpaid.dueDate : addMonthsAnchored(loan.startDate, 1);
+      nextDueDate = earliestUnpaid ? earliestUnpaid.dueDate : advanceScheduleDate(loan.startDate, 1, schedule);
       daysUntilDue = diffDays(today, nextDueDate);
 
       if (daysUntilDue < 0) {
@@ -685,16 +923,16 @@
         badgeClass = 'badge-due-soon';
       }
     } else {
-      let futureCum = totalAccrued;
+      let futureCumMinor = cumAccruedMinor;
       let fk = 1;
       let foundDue = null;
 
-      while (fk <= MAX_CYCLES) {
-        const dueDate = addMonthsAnchored(loan.startDate, fk);
+      while (fk <= 1200) {
+        const dueDate = advanceScheduleDate(loan.startDate, fk, schedule);
         if (dueDate > today) {
-          const cycleInterest = round2(interestBasePrincipal * (rate / 100));
-          futureCum = round2(futureCum + cycleInterest);
-          if (futureCum > totalInterestPaid + EPS || cycleInterest <= EPS) {
+          const cycleInterest = mulPercent(interestBasePrincipal, rate);
+          futureCumMinor += toMinor(cycleInterest);
+          if (futureCumMinor > toMinor(totalInterestPaid) + 1 || cycleInterest <= EPS) {
             foundDue = dueDate;
             break;
           }
@@ -702,7 +940,7 @@
         fk++;
       }
 
-      nextDueDate = foundDue || addMonthsAnchored(loan.startDate, 1);
+      nextDueDate = foundDue || advanceScheduleDate(loan.startDate, 1, schedule);
       daysUntilDue = diffDays(today, nextDueDate);
 
       if (daysUntilDue < 0) {
@@ -724,21 +962,42 @@
       }
     }
 
-    // Build next 3 projected upcoming cycles for schedule display
+    // Late payment penalty (applies only when overdue beyond graceDays)
+    let accruedPenalty = 0;
+    const pType = loan.penaltyType || 'none';
+    const pVal = Number(loan.penaltyValue) || 0;
+    const grace = Math.max(0, Number(loan.graceDays) || 0);
+    if (pType !== 'none' && pVal > 0 && status === 'overdue' && daysUntilDue < -grace) {
+      const chargeableDays = Math.abs(daysUntilDue) - grace;
+      if (pType === 'fixed_per_day') {
+        accruedPenalty = fromMinor(toMinor(pVal) * chargeableDays);
+      } else if (pType === 'pct_per_month') {
+        const base = pendingInterest > EPS ? pendingInterest : remainingPrincipal;
+        accruedPenalty = fromMinor(Math.round((toMinor(base) * pVal * (chargeableDays / 30)) / 100));
+      }
+    }
+    const pendingPenalty = fromMinor(Math.max(0, toMinor(accruedPenalty) - toMinor(totalPenaltyPaid)));
+    const payoffAmount = fromMinor(toMinor(remainingPrincipal) + toMinor(pendingInterest) + toMinor(pendingPenalty));
+
+    if (remainingPrincipal <= EPS && pendingInterest <= EPS && pendingPenalty > EPS) {
+      status = 'interest-only';
+      badgeText = 'Penalty due';
+      badgeClass = 'badge-due-soon';
+    }
+
     const upcomingCycles = [];
     if (remainingPrincipal > EPS && monthlyInterest > EPS) {
       let fk = 1;
-      let futureCum = totalAccrued;
-      while (fk <= MAX_CYCLES && upcomingCycles.length < 3) {
-        const dueDate = addMonthsAnchored(loan.startDate, fk);
+      let futureCumMinor = cumAccruedMinor;
+      while (fk <= 1200 && upcomingCycles.length < 3) {
+        const dueDate = advanceScheduleDate(loan.startDate, fk, schedule);
         if (dueDate > today) {
-          futureCum = round2(futureCum + monthlyInterest);
-          const prepaid = futureCum <= totalInterestPaid + EPS;
+          futureCumMinor += toMinor(monthlyInterest);
           upcomingCycles.push({
             cycle: fk,
             dueDate,
-            interest: monthlyInterest,
-            prepaid,
+            interest: isEmi ? emiAmount : monthlyInterest,
+            prepaid: !isEmi && futureCumMinor <= toMinor(totalInterestPaid) + 1,
           });
         }
         fk++;
@@ -748,15 +1007,23 @@
     return {
       loan,
       payments: loanPayments,
+      activePayments,
       originalPrincipal,
       totalPrincipalRepaid,
       remainingPrincipal,
       monthlyInterest,
       originalMonthlyInterest,
+      emiAmount,
+      tenureMonths,
       totalInterestPaid,
       totalAccrued,
       pendingInterest,
       advanceInterest,
+      accruedPenalty,
+      totalPenaltyPaid,
+      pendingPenalty,
+      payoffAmount,
+      compoundBalance: runningCompoundBalance,
       repaidPct,
       accruedCycles,
       upcomingCycles,
@@ -768,8 +1035,8 @@
       badgeClass,
       isSettled: status === 'settled',
       isUrgent: status === 'overdue' || status === 'due-soon' || status === 'interest-only',
-      totalRecovered: round2(totalPrincipalRepaid + totalInterestPaid),
-      lastPaymentDate: loanPayments.length ? loanPayments[loanPayments.length - 1].date : null,
+      totalRecovered: fromMinor(toMinor(totalPrincipalRepaid) + toMinor(totalInterestPaid) + toMinor(totalPenaltyPaid)),
+      lastPaymentDate: activePayments.length ? activePayments[activePayments.length - 1].date : null,
       collectionRate: totalAccrued > EPS ? Math.min(100, round2((Math.min(totalInterestPaid, totalAccrued) / totalAccrued) * 100)) : 100,
     };
   }
@@ -787,11 +1054,36 @@
     const originalTotalLent = round2(allMetrics.reduce((s, m) => s + m.originalPrincipal, 0));
     const totalPrincipalRepaid = round2(allMetrics.reduce((s, m) => s + m.totalPrincipalRepaid, 0));
     const totalPendingInterest = round2(allMetrics.reduce((s, m) => s + m.pendingInterest, 0));
-    const totalInterestCollected = round2(
-      allPayments.filter((p) => p.type === 'interest').reduce((s, p) => s + p.amount, 0)
+    const activePayments = allPayments.filter((p) => !p.reversed);
+    const totalInterestCollected = fromMinor(
+      activePayments.filter((p) => p.type === 'interest').reduce((s, p) => s + toMinor(p.amount), 0)
     );
-    const totalAccruedAll = round2(allMetrics.reduce((s, m) => s + m.totalAccrued, 0));
-    const monthlyInterestYield = round2(active.reduce((s, m) => s + m.monthlyInterest, 0));
+    const totalPenaltyCollected = fromMinor(
+      activePayments.filter((p) => p.type === 'penalty').reduce((s, p) => s + toMinor(p.amount), 0)
+    );
+    const totalPendingPenalties = fromMinor(
+      allMetrics.reduce((s, m) => s + toMinor(m.pendingPenalty || 0), 0)
+    );
+    const totalAccruedAll = fromMinor(allMetrics.reduce((s, m) => s + toMinor(m.totalAccrued), 0));
+    const monthlyInterestYield = fromMinor(active.reduce((s, m) => s + toMinor(m.monthlyInterest), 0));
+
+    // Yearly income & recovery summary (all years + current year)
+    const yearlyMap = new Map();
+    const ensureYear = (yr) => {
+      if (!yearlyMap.has(yr)) yearlyMap.set(yr, { year: yr, interest: 0, principal: 0, penalty: 0, total: 0 });
+      return yearlyMap.get(yr);
+    };
+    ensureYear(today.slice(0, 4));
+    activePayments.forEach((p) => {
+      const yr = String(p.date || '').slice(0, 4);
+      if (!/^\d{4}$/.test(yr)) return;
+      const b = ensureYear(yr);
+      if (p.type === 'interest') b.interest = addMoney(b.interest, p.amount);
+      else if (p.type === 'penalty') b.penalty = addMoney(b.penalty, p.amount);
+      else b.principal = addMoney(b.principal, p.amount);
+      b.total = addMoney(addMoney(b.interest, b.principal), b.penalty);
+    });
+    const yearlySeries = Array.from(yearlyMap.values()).sort((a, b) => a.year.localeCompare(b.year));
 
     const weightedRate =
       activePrincipal > EPS
@@ -812,12 +1104,12 @@
       keys.map((k) => [k, { key: k, label: formatMonthLabel(k), interest: 0, principal: 0, expected: 0 }])
     );
 
-    allPayments.forEach((p) => {
+    activePayments.forEach((p) => {
       const mk = getMonthKey(p.date);
       const bucket = monthlyMap.get(mk);
       if (!bucket) return;
-      if (p.type === 'interest') bucket.interest = round2(bucket.interest + p.amount);
-      else bucket.principal = round2(bucket.principal + p.amount);
+      if (p.type === 'interest' || p.type === 'penalty') bucket.interest = addMoney(bucket.interest, p.amount);
+      else bucket.principal = addMoney(bucket.principal, p.amount);
     });
 
     allMetrics.forEach((m) => {
@@ -840,17 +1132,22 @@
       .map(([name, value]) => ({ name, value, color: CATEGORY_COLORS[name] || '#64748b' }))
       .sort((a, b) => b.value - a.value);
 
-    // Current month collections
+    // Current month collections (excluding reversed entries)
     const currentMonthKey = getMonthKey(today);
-    const thisMonthInterest = round2(
-      allPayments
+    const thisMonthInterest = fromMinor(
+      activePayments
         .filter((p) => p.type === 'interest' && getMonthKey(p.date) === currentMonthKey)
-        .reduce((s, p) => s + p.amount, 0)
+        .reduce((s, p) => s + toMinor(p.amount), 0)
     );
-    const thisMonthPrincipal = round2(
-      allPayments
+    const thisMonthPrincipal = fromMinor(
+      activePayments
         .filter((p) => p.type === 'principal' && getMonthKey(p.date) === currentMonthKey)
-        .reduce((s, p) => s + p.amount, 0)
+        .reduce((s, p) => s + toMinor(p.amount), 0)
+    );
+    const thisMonthPenalty = fromMinor(
+      activePayments
+        .filter((p) => p.type === 'penalty' && getMonthKey(p.date) === currentMonthKey)
+        .reduce((s, p) => s + toMinor(p.amount), 0)
     );
 
     return {
@@ -864,7 +1161,9 @@
       originalTotalLent,
       totalPrincipalRepaid,
       totalPendingInterest,
+      totalPendingPenalties,
       totalInterestCollected,
+      totalPenaltyCollected,
       totalAccruedAll,
       monthlyInterestYield,
       annualizedYield,
@@ -874,9 +1173,11 @@
       interestCollectionRate,
       largestExposure,
       monthlySeries,
+      yearlySeries,
       categoryBreakdown,
       thisMonthInterest,
       thisMonthPrincipal,
+      thisMonthPenalty,
     };
   }
 
@@ -1072,21 +1373,24 @@
 
   function buildReceiptText(payment, metrics, settings) {
     const lender = settings && settings.lenderName ? settings.lenderName : 'PennyWise Ledger';
+    const typeLabel = payment.type === 'principal' ? 'Principal Repayment' : payment.type === 'penalty' ? 'Late Penalty Payment' : 'Interest Payment';
     const lines = [
-      `PAYMENT RECEIPT — ${lender.toUpperCase()}`,
+      `PAYMENT RECEIPT — ${lender.toUpperCase()}${payment.reversed ? ' [REVERSED]' : ''}`,
       `--------------------------------`,
       `Receipt ID: ${payment.id}`,
       `Date: ${formatDisplayDate(payment.date)}`,
       `Received From: ${metrics.loan.friendName}`,
-      `Payment Type: ${payment.type === 'principal' ? 'Principal Repayment' : 'Interest Payment'}`,
-      `Amount Paid: ${formatINR(payment.amount)}`,
+      `Payment Type: ${typeLabel}`,
+      `Amount Paid: ${formatMoneyCurrency(payment.amount, metrics.loan.currency)}`,
       `Method: ${payment.method || 'UPI'}`,
     ];
+    if (payment.reversed) lines.push(`STATUS: REVERSED (${payment.reversalReason || 'Entry reversed'})`);
     if (payment.refId) lines.push(`Reference: ${payment.refId}`);
     if (payment.note) lines.push(`Note: ${payment.note}`);
     lines.push(`--------------------------------`);
-    lines.push(`Remaining Principal: ${formatINR(metrics.remainingPrincipal)}`);
-    lines.push(`Pending Interest: ${formatINR(metrics.pendingInterest)}`);
+    lines.push(`Remaining Principal: ${formatMoneyCurrency(metrics.remainingPrincipal, metrics.loan.currency)}`);
+    lines.push(`Pending Interest: ${formatMoneyCurrency(metrics.pendingInterest, metrics.loan.currency)}`);
+    if (metrics.pendingPenalty > EPS) lines.push(`Pending Penalty: ${formatMoneyCurrency(metrics.pendingPenalty, metrics.loan.currency)}`);
     lines.push(`Status: ${metrics.isSettled ? 'Settled' : metrics.badgeText}`);
     return lines.join('\n');
   }
@@ -1260,8 +1564,19 @@
     hasLegacyUnclaimedData,
     CATEGORIES,
     PAYMENT_METHODS,
+    INTEREST_MODES,
+    SCHEDULES,
+    CURRENCIES,
     DEFAULT_SETTINGS,
     CATEGORY_COLORS,
+    toMinor,
+    fromMinor,
+    addMoney,
+    subMoney,
+    mulPercent,
+    calcMonthlyEMI,
+    advanceScheduleDate,
+    formatMoneyCurrency,
     round2,
     formatINR,
     formatINRCompact,
@@ -1287,6 +1602,9 @@
     normalizeLoan,
     normalizePayment,
     normalizeReminder,
+    normalizeAuditEntry,
+    appendAudit,
+    findDuplicatePayments,
     normalizeSettings,
     loadData,
     saveData,

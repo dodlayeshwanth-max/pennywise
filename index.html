@@ -423,6 +423,7 @@
               <button type="button" class="pill active" data-hist-type="all">All</button>
               <button type="button" class="pill" data-hist-type="interest">Interest</button>
               <button type="button" class="pill" data-hist-type="principal">Principal</button>
+              <button type="button" class="pill" data-hist-type="penalty">Penalty</button>
             </div>
             <div class="toolbar-controls">
               <div class="search-wrap">
@@ -437,6 +438,7 @@
                 <option value="90d">Last 90 days</option>
                 <option value="this-year">This year</option>
               </select>
+              <button type="button" class="btn btn-secondary btn-sm" id="histTrashBtn">Trash <span class="pill-count" id="histTrashCount">0</span></button>
               <button type="button" class="btn btn-secondary btn-sm" id="histExportCsvBtn">Export CSV</button>
             </div>
           </div>
@@ -613,6 +615,30 @@
               <div class="panel-body" id="anBenchmarks"></div>
             </article>
           </div>
+
+          <article class="panel" style="margin-top:16px;">
+            <div class="panel-header">
+              <div>
+                <h3 class="panel-title">Yearly Income &amp; Recovery Summary</h3>
+                <p class="panel-sub">Annual interest earned, penalties collected, and principal recovered</p>
+              </div>
+            </div>
+            <div class="panel-body" id="anYearlyChart"></div>
+            <div class="table-scroll">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Year</th>
+                    <th class="text-right">Interest Earned</th>
+                    <th class="text-right">Penalties</th>
+                    <th class="text-right">Principal Repaid</th>
+                    <th class="text-right">Total Cash Flow</th>
+                  </tr>
+                </thead>
+                <tbody id="anYearlyBody"></tbody>
+              </table>
+            </div>
+          </article>
 
           <article class="panel" style="margin-top:16px;">
             <div class="panel-header">
@@ -830,6 +856,16 @@
                   </span>
                   <input type="checkbox" id="setBrowserNotifs" />
                 </label>
+                <div class="form-row" style="margin-top:10px;align-items:end;">
+                  <div class="form-group">
+                    <label for="setDailyReminderTime">Daily Reminder Time</label>
+                    <input type="time" id="setDailyReminderTime" value="09:00" />
+                  </div>
+                  <div class="form-group">
+                    <button type="button" class="btn btn-secondary btn-sm btn-block" id="enablePushBtn" style="height:40px;">Enable PWA Push</button>
+                  </div>
+                </div>
+                <p class="help-note" id="pushStatusNote" style="margin-top:4px;">Closed-app Web Push uses your configured VAPID keys when deployed.</p>
                 <button type="submit" class="btn btn-primary btn-sm">Save Preferences</button>
               </form>
             </article>
@@ -890,6 +926,8 @@
                     <input type="file" id="importFileInput" accept=".json,application/json" class="sr-only" />
                   </label>
                   <button type="button" class="btn btn-secondary btn-sm hidden" id="undoImportBtn">Undo Last Import</button>
+                  <button type="button" class="btn btn-secondary btn-sm" id="setOpenTrashBtn">Recycle Bin (<span id="setTrashCount">0</span>)</button>
+                  <button type="button" class="btn btn-secondary btn-sm" id="setOpenAuditBtn">Audit Log</button>
                   <button type="button" class="btn btn-secondary btn-sm" data-trigger="load-sample">Add Sample Data</button>
                   <button type="button" class="btn btn-ghost btn-sm text-danger" id="clearAllDataBtn">Clear All Data</button>
                 </div>
@@ -898,7 +936,7 @@
           </div>
 
           <footer class="settings-footer">
-            <strong>PennyWise v2.0</strong> · 100% client-side, offline-ready PWA · All financial data stays privately inside your device's <code>localStorage</code>.
+            <strong>PennyWise v5.0</strong> · Private, offline-ready PWA · Strict per-account isolation &amp; encrypted cloud sync.
           </footer>
         </section>
       </main>
@@ -1027,12 +1065,59 @@
             <select id="categoryInput"></select>
           </div>
         </div>
-        <div class="form-group">
-          <label for="interestModeInput">Interest Calculation Method</label>
-          <select id="interestModeInput">
-            <option value="reducing">Monthly Simple — Remaining Principal (recommended)</option>
-            <option value="flat">Flat Monthly — Original Principal</option>
-          </select>
+        <div class="form-row">
+          <div class="form-group">
+            <label for="interestModeInput">Interest Calculation Method</label>
+            <select id="interestModeInput">
+              <option value="reducing">Monthly Simple — Remaining Principal</option>
+              <option value="flat">Flat Monthly — Original Principal</option>
+              <option value="daily">Daily Pro-Rata Simple (Leap-year accurate)</option>
+              <option value="compound">Monthly Compound (Unpaid compounds)</option>
+              <option value="emi">Fixed EMI (Amortized schedule)</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="scheduleInput">Payment Schedule</label>
+            <select id="scheduleInput">
+              <option value="monthly">Monthly</option>
+              <option value="biweekly">Biweekly (14 days)</option>
+              <option value="weekly">Weekly (7 days)</option>
+              <option value="quarterly">Quarterly (3 months)</option>
+            </select>
+          </div>
+        </div>
+        <div class="form-row">
+          <div class="form-group">
+            <label for="currencyInput">Currency</label>
+            <select id="currencyInput">
+              <option value="INR">INR (₹)</option>
+              <option value="USD">USD ($)</option>
+              <option value="EUR">EUR (€)</option>
+              <option value="GBP">GBP (£)</option>
+            </select>
+          </div>
+          <div class="form-group hidden" id="tenureGroup">
+            <label for="tenureMonthsInput">EMI Tenure (months)</label>
+            <input type="number" id="tenureMonthsInput" min="1" max="360" step="1" value="12" />
+          </div>
+        </div>
+        <div class="form-row">
+          <div class="form-group">
+            <label for="penaltyTypeInput">Late Payment Penalty</label>
+            <select id="penaltyTypeInput">
+              <option value="none">None</option>
+              <option value="fixed_per_day">Fixed amount / day overdue</option>
+              <option value="pct_per_month">% per month overdue</option>
+            </select>
+          </div>
+          <div class="form-group hidden" id="penaltyValueGroup">
+            <label for="penaltyValueInput" id="penaltyValueLabel">Penalty Value</label>
+            <input type="number" id="penaltyValueInput" min="0" step="0.01" placeholder="0" />
+          </div>
+        </div>
+        <div class="form-group hidden" id="graceDaysGroup">
+          <label for="graceDaysInput">Grace Period Before Penalty (days)</label>
+          <input type="number" id="graceDaysInput" min="0" max="60" step="1" value="0" />
         </div>
         <div class="form-group">
           <label for="loanNoteInput">Note <span class="opt">(optional)</span></label>
@@ -1097,15 +1182,17 @@
         <input type="hidden" id="paymentLoanIdInput" />
         <input type="hidden" id="paymentEditIdInput" />
 
-        <div class="loan-snapshot">
+        <div class="loan-snapshot loan-snapshot-4">
           <div class="snap-item"><span>Remaining Principal</span><strong class="tabular" id="snapPrincipal">₹0</strong></div>
-          <div class="snap-item"><span>Monthly Interest</span><strong class="tabular" id="snapMonthly">₹0</strong></div>
+          <div class="snap-item"><span>Period Interest</span><strong class="tabular" id="snapMonthly">₹0</strong></div>
           <div class="snap-item"><span>Pending Interest</span><strong class="tabular" id="snapPending">₹0</strong></div>
+          <div class="snap-item"><span>Pending Penalty</span><strong class="tabular" id="snapPenalty">₹0</strong></div>
         </div>
 
-        <div class="segmented-control" role="radiogroup" aria-label="Payment type">
-          <button type="button" class="seg-btn active" id="payTypeInterest">Interest Payment</button>
-          <button type="button" class="seg-btn" id="payTypePrincipal">Principal Repayment</button>
+        <div class="segmented-control segmented-3" role="radiogroup" aria-label="Payment type">
+          <button type="button" class="seg-btn active" id="payTypeInterest">Interest</button>
+          <button type="button" class="seg-btn" id="payTypePrincipal">Principal</button>
+          <button type="button" class="seg-btn" id="payTypePenalty">Penalty</button>
         </div>
 
         <div class="quick-amounts" id="quickAmountsRow"></div>
@@ -1177,6 +1264,7 @@
           <button type="button" class="btn btn-ghost btn-sm text-danger" id="detailsDeleteBtn">Delete</button>
           <button type="button" class="btn btn-secondary btn-sm" id="detailsEditBtn">Edit</button>
           <button type="button" class="btn btn-secondary btn-sm" id="detailsRemindBtn">Remind</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="detailsPortalBtn">Share Portal</button>
           <button type="button" class="btn btn-secondary btn-sm" id="detailsStatementBtn">Statement</button>
         </div>
         <button type="button" class="btn btn-primary btn-sm" id="detailsRecordBtn">Record Payment</button>
@@ -1277,6 +1365,99 @@
       <div class="modal-footer modal-footer-between">
         <button type="button" class="btn btn-secondary btn-sm" id="importMergeBtn">Merge</button>
         <button type="button" class="btn btn-primary btn-sm" id="importReplaceBtn">Replace All</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: Trash / Recycle Bin -->
+  <div class="modal-backdrop hidden" id="trashModal" role="dialog" aria-modal="true" aria-labelledby="trashTitle">
+    <div class="modal modal-lg">
+      <div class="modal-header">
+        <div>
+          <h2 id="trashTitle">Recycle Bin</h2>
+          <p class="modal-subtitle">Restore accidentally deleted loans &amp; payments, or delete permanently</p>
+        </div>
+        <button type="button" class="btn btn-icon btn-ghost" data-close-modal="trashModal" aria-label="Close">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <div class="segmented-control" role="tablist" aria-label="Trash category">
+          <button type="button" class="seg-btn active" id="trashTabLoans">Loans (<span id="trashLoansCount">0</span>)</button>
+          <button type="button" class="seg-btn" id="trashTabPayments">Payments (<span id="trashPaymentsCount">0</span>)</button>
+        </div>
+        <div id="trashListBody" class="v5-list-stack"></div>
+      </div>
+      <div class="modal-footer modal-footer-between">
+        <button type="button" class="btn btn-ghost btn-sm text-danger" id="emptyTrashBtn">Empty Trash</button>
+        <button type="button" class="btn btn-secondary btn-sm" data-close-modal="trashModal">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: Audit Log -->
+  <div class="modal-backdrop hidden" id="auditModal" role="dialog" aria-modal="true" aria-labelledby="auditTitle">
+    <div class="modal modal-lg">
+      <div class="modal-header">
+        <div>
+          <h2 id="auditTitle">Financial Audit Log</h2>
+          <p class="modal-subtitle">Traceable history of edits, reversals, deletions, restores &amp; sync merges</p>
+        </div>
+        <button type="button" class="btn btn-icon btn-ghost" data-close-modal="auditModal" aria-label="Close">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <div id="auditListBody" class="v5-list-stack"></div>
+      </div>
+      <div class="modal-footer modal-footer-between">
+        <button type="button" class="btn btn-secondary btn-sm" id="exportAuditCsvBtn">Export Audit CSV</button>
+        <button type="button" class="btn btn-secondary btn-sm" data-close-modal="auditModal">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: Borrower Portal Link Manager -->
+  <div class="modal-backdrop hidden" id="portalModal" role="dialog" aria-modal="true" aria-labelledby="portalTitle">
+    <div class="modal modal-md">
+      <div class="modal-header">
+        <div>
+          <h2 id="portalTitle">Borrower Portal Link</h2>
+          <p class="modal-subtitle" id="portalSubtitle">Read-only expiring statement link for this borrower only</p>
+        </div>
+        <button type="button" class="btn btn-icon btn-ghost" data-close-modal="portalModal" aria-label="Close">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" id="portalLoanIdInput" />
+        <div class="form-row" style="align-items:end;">
+          <div class="form-group">
+            <label for="portalExpirySelect">Link Expiration</label>
+            <select id="portalExpirySelect">
+              <option value="7">Expires in 7 days</option>
+              <option value="30" selected>Expires in 30 days</option>
+              <option value="90">Expires in 90 days</option>
+              <option value="0">No expiry (revoke anytime)</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <button type="button" class="btn btn-primary btn-block" id="generatePortalLinkBtn" style="height:42px;">Generate Read-Only Link</button>
+          </div>
+        </div>
+        <div class="preview-box preview-box-compact hidden" id="portalGeneratedBox">
+          <div style="font-size:0.74rem;font-weight:700;margin-bottom:4px;">Shareable Borrower Link (read-only)</div>
+          <input type="text" id="portalLinkOutput" readonly class="portal-url-input" />
+          <div class="portal-share-row">
+            <button type="button" class="btn btn-secondary btn-sm" id="copyPortalLinkBtn">Copy Link</button>
+            <a class="btn btn-primary btn-sm" id="sharePortalWaLink" target="_blank" rel="noopener noreferrer" href="#">Share on WhatsApp</a>
+          </div>
+        </div>
+        <p class="help-note">Exposes only this borrower's balance, due date, and payment history (never your notes, email, settings, or other borrowers). Borrowers cannot edit records.</p>
+        <div>
+          <div class="details-section-title">Active &amp; Past Links</div>
+          <div id="portalLinksList" class="v5-list-stack"></div>
+        </div>
       </div>
     </div>
   </div>

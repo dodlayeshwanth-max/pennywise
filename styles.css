@@ -1306,3 +1306,63 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   .sync-text { display: none; }
   .sync-pill { padding: 0 9px; }
 }
+
+/* --- v5 Additions: Penalties, Reversals, Trash, Audit Log, Borrower Portal --- */
+.segmented-3 { grid-template-columns: repeat(3, 1fr); }
+.loan-snapshot-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+@media (min-width: 580px) {
+  .loan-snapshot-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+
+.type-penalty { background: #fef3c7; color: #b45309; }
+.type-reversed { background: #e2e8f0; color: #475569; text-decoration: line-through; }
+tr.row-reversed { opacity: 0.62; }
+tr.row-reversed td strong { text-decoration: line-through; }
+.ml-item.row-reversed { opacity: 0.62; }
+.ml-item.row-reversed .ml-amount { text-decoration: line-through; }
+
+.v5-list-stack { display: flex; flex-direction: column; gap: 8px; max-height: 360px; overflow-y: auto; }
+.v5-item-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 11px 13px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
+}
+.v5-item-meta { min-width: 0; flex: 1; }
+.v5-item-meta strong { display: block; font-size: 0.86rem; color: var(--text); }
+.v5-item-meta span { display: block; font-size: 0.75rem; color: var(--text-muted); margin-top: 2px; }
+.v5-item-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+
+.portal-url-input {
+  width: 100%;
+  height: 38px;
+  padding: 0 10px;
+  border: 1px solid var(--primary-border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  font-size: 0.8rem;
+  color: var(--text);
+  margin-bottom: 8px;
+}
+.portal-share-row { display: flex; gap: 8px; flex-wrap: wrap; }
+
+.audit-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: var(--radius-full);
+  font-size: 0.66rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  background: var(--surface-muted);
+  color: var(--text-secondary);
+}
+.audit-badge.is-create, .audit-badge.is-restore { background: var(--success-bg); color: var(--success); }
+.audit-badge.is-delete, .audit-badge.is-reverse { background: var(--danger-bg); color: var(--danger); }
+.audit-badge.is-conflict { background: var(--warning-bg); color: var(--warning); }
