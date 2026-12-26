@@ -923,42 +923,59 @@
         badgeClass = 'badge-due-soon';
       }
     } else {
-      let futureCumMinor = cumAccruedMinor;
-      let fk = 1;
-      let foundDue = null;
+      const paidMinor = toMinor(totalInterestPaid);
+      const advanceMinor = Math.max(0, paidMinor - cumAccruedMinor);
+      const cycleInterest = mulPercent(interestBasePrincipal, rate);
+      const cycleIntMinor = toMinor(cycleInterest);
 
-      while (fk <= 1200) {
-        const dueDate = advanceScheduleDate(loan.startDate, fk, schedule);
-        if (dueDate > today) {
-          const cycleInterest = mulPercent(interestBasePrincipal, rate);
-          futureCumMinor += toMinor(cycleInterest);
-          if (futureCumMinor > toMinor(totalInterestPaid) + 1 || cycleInterest <= EPS) {
-            foundDue = dueDate;
-            break;
-          }
-        }
-        fk++;
+      // Find the first scheduled due date strictly after today
+      let firstFutureK = 1;
+      while (firstFutureK <= 12000 && advanceScheduleDate(loan.startDate, firstFutureK, schedule) <= today) {
+        firstFutureK++;
       }
 
-      nextDueDate = foundDue || advanceScheduleDate(loan.startDate, 1, schedule);
-      daysUntilDue = diffDays(today, nextDueDate);
-
-      if (daysUntilDue < 0) {
-        status = 'overdue';
-        badgeText = `Overdue · ${Math.abs(daysUntilDue)}d`;
-        badgeClass = 'badge-overdue';
-      } else if (daysUntilDue === 0) {
-        status = 'due-soon';
-        badgeText = 'Due today';
-        badgeClass = 'badge-due-soon';
-      } else if (daysUntilDue <= threshold) {
-        status = 'due-soon';
-        badgeText = `Due in ${daysUntilDue}d`;
-        badgeClass = 'badge-due-soon';
+      if (cycleIntMinor <= 0) {
+        // 0% rate or zero periodic interest — next scheduled cycle date after today
+        nextDueDate = advanceScheduleDate(loan.startDate, firstFutureK, schedule);
+        daysUntilDue = diffDays(today, nextDueDate);
       } else {
-        status = 'on-track';
-        badgeText = `In ${daysUntilDue}d`;
-        badgeClass = 'badge-on-track';
+        // O(1) exact prepaid-cycle calculation (avoids 1,200-cycle loop cap on huge advance payments)
+        const prepaidFutureCycles = Math.floor(advanceMinor / cycleIntMinor);
+        const targetK = firstFutureK + prepaidFutureCycles;
+        const MAX_DISPLAY_CYCLES = 1200;
+        if (targetK <= MAX_DISPLAY_CYCLES) {
+          nextDueDate = advanceScheduleDate(loan.startDate, targetK, schedule);
+          daysUntilDue = diffDays(today, nextDueDate);
+        } else {
+          // Prepaid beyond 100-year display horizon — never fall back to a past due date
+          const cyclesPerYear = schedule === 'weekly' ? 52 : schedule === 'biweekly' ? 26 : schedule === 'quarterly' ? 4 : 12;
+          const approxYears = Math.floor(prepaidFutureCycles / cyclesPerYear);
+          nextDueDate = null;
+          daysUntilDue = null;
+          status = 'on-track';
+          badgeText = approxYears >= 100 ? 'Prepaid 100+ yrs' : `Prepaid ~${approxYears} yrs`;
+          badgeClass = 'badge-on-track';
+        }
+      }
+
+      if (daysUntilDue !== null) {
+        if (daysUntilDue < 0) {
+          status = 'overdue';
+          badgeText = `Overdue · ${Math.abs(daysUntilDue)}d`;
+          badgeClass = 'badge-overdue';
+        } else if (daysUntilDue === 0) {
+          status = 'due-soon';
+          badgeText = 'Due today';
+          badgeClass = 'badge-due-soon';
+        } else if (daysUntilDue <= threshold) {
+          status = 'due-soon';
+          badgeText = `Due in ${daysUntilDue}d`;
+          badgeClass = 'badge-due-soon';
+        } else {
+          status = 'on-track';
+          badgeText = `In ${daysUntilDue}d`;
+          badgeClass = 'badge-on-track';
+        }
       }
     }
 
@@ -1395,10 +1412,82 @@
     return lines.join('\n');
   }
 
+  // --- Payment & Loan Sanity Checks (Task 2 & Task 4) ---
+
+  function checkOverpayment(type, amount, metrics) {
+    const amt = round2(Number(amount) || 0);
+    if (!metrics || amt <= EPS) return null;
+
+    if (type === 'interest') {
+      const pending = round2(Number(metrics.pendingInterest) || 0);
+      const periodic = round2(Number(metrics.monthlyInterest) || 0);
+      const baseline = Math.max(pending, periodic);
+      if (baseline <= EPS) {
+        return {
+          kind: 'interest-no-due',
+          expected: 0,
+          amount: amt,
+          ratio: null,
+        };
+      }
+      if (toMinor(amt) > toMinor(baseline) * 3) {
+        return {
+          kind: 'interest-high',
+          expected: baseline,
+          amount: amt,
+          ratio: round2(amt / baseline),
+        };
+      }
+    } else if (type === 'penalty') {
+      const pendingPen = round2(Number(metrics.pendingPenalty) || 0);
+      if (pendingPen <= EPS) {
+        return {
+          kind: 'penalty-no-due',
+          expected: 0,
+          amount: amt,
+          ratio: null,
+        };
+      }
+      if (toMinor(amt) > toMinor(pendingPen) * 2) {
+        return {
+          kind: 'penalty-high',
+          expected: pendingPen,
+          amount: amt,
+          ratio: round2(amt / pendingPen),
+        };
+      }
+    }
+    return null;
+  }
+
+  function checkLoanWarnings(rate, startDate, todayISO, futureDaysThreshold) {
+    const warnings = [];
+    const today = todayISO || getTodayISO();
+    const maxFutureDays = Number.isFinite(Number(futureDaysThreshold)) ? Number(futureDaysThreshold) : 30;
+    const numRate = Number(rate);
+
+    if (Number.isFinite(numRate) && numRate === 0) {
+      warnings.push('Interest rate is 0% (interest-free loan).');
+    }
+    if (startDate && parseLocalDate(startDate)) {
+      const daysAhead = diffDays(today, startDate);
+      if (daysAhead > maxFutureDays) {
+        warnings.push(`Start date (${formatDisplayDate(startDate)}) is ${daysAhead} days in the future.`);
+      }
+    }
+    return warnings;
+  }
+
   // --- CSV & File Helpers ---
 
   function csvCell(val) {
-    const str = String(val ?? '');
+    if (typeof val === 'number' && Number.isFinite(val)) {
+      return String(val);
+    }
+    let str = String(val ?? '');
+    if (/^[=+\-@\t\r]/.test(str)) {
+      str = `'${str}`;
+    }
     if (/[",\r\n]/.test(str)) {
       return `"${str.replace(/"/g, '""')}"`;
     }
@@ -1622,6 +1711,9 @@
     generateNotifications,
     buildReminderMessage,
     buildReceiptText,
+    checkOverpayment,
+    checkLoanWarnings,
+    csvCell,
     toCSV,
     downloadFile,
     copyText,

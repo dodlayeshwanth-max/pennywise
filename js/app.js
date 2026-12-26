@@ -676,6 +676,8 @@
       dueLine = `<div class="due-row"><div class="due-date-info">${ICON.check}<span>Fully settled · <strong>${C.formatINR(m.totalInterestPaid)}</strong> earned</span></div></div>`;
     } else if (m.status === 'overdue') {
       dueLine = `<div class="due-row"><div class="due-date-info">${ICON.cal}<span><strong>${C.pluralDays(m.daysUntilDue)} overdue</strong> (${C.formatDisplayDate(m.nextDueDate)})</span></div>${m.unpaidCycleCount > 1 ? `<span class="due-note">${m.unpaidCycleCount} mo</span>` : ''}</div>`;
+    } else if (!m.nextDueDate) {
+      dueLine = `<div class="due-row"><div class="due-date-info">${ICON.check}<span>${C.escapeHtml(m.badgeText)}</span></div>${m.advanceInterest > EPS ? `<span class="due-note text-emerald">+${C.formatINR(m.advanceInterest)} adv</span>` : ''}</div>`;
     } else {
       dueLine = `<div class="due-row"><div class="due-date-info">${ICON.cal}<span>${m.daysUntilDue === 0 ? 'Due today' : 'Next due'}: <strong>${C.formatDisplayDate(m.nextDueDate)}</strong></span></div>${m.advanceInterest > EPS ? `<span class="due-note text-emerald">+${C.formatINR(m.advanceInterest)} adv</span>` : ''}</div>`;
     }
@@ -752,7 +754,7 @@
         <td class="text-right tabular">${loan.rate}%${loan.interestMode === 'flat' ? ' (F)' : ''}</td>
         <td class="text-right tabular">${C.formatINR(m.monthlyInterest)}</td>
         <td class="text-right tabular ${pendingCls}"><strong>${C.formatINR(m.pendingInterest)}</strong></td>
-        <td class="tabular">${m.isSettled ? '—' : C.formatDisplayDate(m.nextDueDate)}</td>
+        <td class="tabular">${m.isSettled || !m.nextDueDate ? '—' : C.formatDisplayDate(m.nextDueDate)}</td>
         <td class="text-right">
           <div class="row-actions">
             ${!m.isSettled ? `<button type="button" class="icon-action" data-action="record" data-id="${C.escapeHtml(loan.id)}" title="Record payment" aria-label="Record payment">${ICON.pay}</button>` : ''}
@@ -1274,7 +1276,7 @@
                   <td class="text-right tabular">${C.formatINR(m.remainingPrincipal)}</td>
                   <td class="text-right tabular">${m.loan.rate}%</td>
                   <td class="text-right tabular">${C.formatINR(m.pendingInterest)}</td>
-                  <td class="tabular">${m.isSettled ? '—' : C.formatDisplayDate(m.nextDueDate)}</td>
+                  <td class="tabular">${m.isSettled || !m.nextDueDate ? '—' : C.formatDisplayDate(m.nextDueDate)}</td>
                 </tr>
               `).join('')}
             </tbody>
@@ -1624,30 +1626,46 @@
     if (!startDate || !C.parseLocalDate(startDate)) { $('startDateError').textContent = 'Choose a valid start date.'; $('startDateInput').classList.add('invalid'); ok = false; }
     if (!ok) return;
 
-    const now = new Date().toISOString();
-    if (id) {
-      const idx = data.loans.findIndex((l) => l.id === id);
-      if (idx !== -1) {
-        const prev = data.loans[idx];
-        const prevRepeat = (prev.autoRemind && prev.autoRemind.repeatDays) || 3;
-        autoRemind.repeatDays = prevRepeat;
-        const version = (Number(prev.version) || 1) + 1;
-        data.loans[idx] = { ...prev, friendName, phone, email, principal, rate, startDate, category, interestMode, schedule, currency, tenureMonths, penaltyType, penaltyValue, graceDays, note, autoRemind, version, updatedAt: now };
-        logAudit('loan_updated', 'loan', id, `Updated loan for ${friendName} (${modeLabel(interestMode)}, ${rate}%)`);
+    const commitLoan = () => {
+      const now = new Date().toISOString();
+      if (id) {
+        const idx = data.loans.findIndex((l) => l.id === id);
+        if (idx !== -1) {
+          const prev = data.loans[idx];
+          const prevRepeat = (prev.autoRemind && prev.autoRemind.repeatDays) || 3;
+          autoRemind.repeatDays = prevRepeat;
+          const version = (Number(prev.version) || 1) + 1;
+          data.loans[idx] = { ...prev, friendName, phone, email, principal, rate, startDate, category, interestMode, schedule, currency, tenureMonths, penaltyType, penaltyValue, graceDays, note, autoRemind, version, updatedAt: now };
+          logAudit('loan_updated', 'loan', id, `Updated loan for ${friendName} (${modeLabel(interestMode)}, ${rate}%)`);
+          persistData();
+          closeModal($('loanModal'));
+          render();
+          showToast(`Updated loan for ${friendName}.`, 'success');
+        }
+      } else {
+        const newId = C.uid('loan');
+        data.loans.unshift({ id: newId, friendName, phone, email, principal, rate, startDate, category, interestMode, schedule, currency, tenureMonths, penaltyType, penaltyValue, graceDays, note, autoRemind, version: 1, createdAt: now, updatedAt: now });
+        logAudit('loan_created', 'loan', newId, `Created ${C.formatMoneyCurrency(principal, currency)} loan for ${friendName} (${modeLabel(interestMode)})`);
         persistData();
         closeModal($('loanModal'));
         render();
-        showToast(`Updated loan for ${friendName}.`, 'success');
+        showToast(`Added ${C.formatMoneyCurrency(principal, currency)} loan for ${friendName}.`, 'success');
       }
-    } else {
-      const newId = C.uid('loan');
-      data.loans.unshift({ id: newId, friendName, phone, email, principal, rate, startDate, category, interestMode, schedule, currency, tenureMonths, penaltyType, penaltyValue, graceDays, note, autoRemind, version: 1, createdAt: now, updatedAt: now });
-      logAudit('loan_created', 'loan', newId, `Created ${C.formatMoneyCurrency(principal, currency)} loan for ${friendName} (${modeLabel(interestMode)})`);
-      persistData();
-      closeModal($('loanModal'));
-      render();
-      showToast(`Added ${C.formatMoneyCurrency(principal, currency)} loan for ${friendName}.`, 'success');
+    };
+
+    // Confirm 0% interest rate or far-future start date (> 30 days ahead)
+    const warnings = C.checkLoanWarnings(rate, startDate, C.getTodayISO(), 30);
+    if (warnings.length > 0) {
+      openConfirm({
+        title: 'Confirm unusual loan details',
+        message: `${warnings.join(' ')} Do you want to save this loan anyway?`,
+        label: 'Save Loan',
+        onConfirm: commitLoan,
+      });
+      return;
     }
+
+    commitLoan();
   }
 
   // Record / Edit Payment Modal
@@ -1875,19 +1893,44 @@
       showToast(settleInt ? `Settled ${loan.friendName}'s loan completely!` : `Recorded ${fmtLoanMoney(finalAmount, loan)} ${ui.paymentType} payment.`, 'success');
     };
 
-    // Duplicate payment detection
+    // Chain duplicate-payment and overpayment confirmation checks cleanly
     const dupes = C.findDuplicatePayments(data.payments, { loanId, type: ui.paymentType, amount: finalAmount, date }, editId || null);
-    if (dupes.length > 0) {
+    const overpay = C.checkOverpayment(ui.paymentType, finalAmount, m);
+
+    const runDuplicateOrCommit = () => {
+      if (dupes.length > 0) {
+        openConfirm({
+          title: 'Possible duplicate payment',
+          message: `A ${ui.paymentType} payment of ${fmtLoanMoney(finalAmount, loan)} on ${C.formatDisplayDate(date)} already exists for ${loan.friendName}. Save anyway?`,
+          label: 'Save Anyway',
+          onConfirm: commitPayment,
+        });
+        return;
+      }
+      commitPayment();
+    };
+
+    if (overpay) {
+      let msg = '';
+      if (overpay.kind === 'interest-no-due') {
+        msg = `No interest is currently due for ${loan.friendName}. Record ${fmtLoanMoney(finalAmount, loan)} as advance interest anyway?`;
+      } else if (overpay.kind === 'interest-high') {
+        msg = `${fmtLoanMoney(finalAmount, loan)} is ${overpay.ratio}× the current due/periodic interest (${fmtLoanMoney(overpay.expected, loan)}) for ${loan.friendName}. Record this large overpayment anyway?`;
+      } else if (overpay.kind === 'penalty-no-due') {
+        msg = `No late penalty is currently pending for ${loan.friendName}. Record ${fmtLoanMoney(finalAmount, loan)} penalty payment anyway?`;
+      } else {
+        msg = `${fmtLoanMoney(finalAmount, loan)} is ${overpay.ratio}× the pending penalty (${fmtLoanMoney(overpay.expected, loan)}) for ${loan.friendName}. Record anyway?`;
+      }
       openConfirm({
-        title: 'Possible duplicate payment',
-        message: `A ${ui.paymentType} payment of ${fmtLoanMoney(finalAmount, loan)} on ${C.formatDisplayDate(date)} already exists for ${loan.friendName}. Save anyway?`,
+        title: 'Payment far above amount due',
+        message: msg,
         label: 'Save Anyway',
-        onConfirm: commitPayment,
+        onConfirm: runDuplicateOrCommit,
       });
       return;
     }
 
-    commitPayment();
+    runDuplicateOrCommit();
   }
 
   // Details Modal
@@ -1956,7 +1999,7 @@
     $('detailsBody').innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
         <span class="status-badge ${m.badgeClass}">${C.escapeHtml(m.badgeText)}</span>
-        <span class="text-muted" style="font-size:0.82rem;">${m.isSettled ? 'Loan fully settled' : `Next due: <strong>${C.formatDisplayDate(m.nextDueDate)}</strong>`}</span>
+        <span class="text-muted" style="font-size:0.82rem;">${m.isSettled ? 'Loan fully settled' : (!m.nextDueDate ? C.escapeHtml(m.badgeText) : `Next due: <strong>${C.formatDisplayDate(m.nextDueDate)}</strong>`)}</span>
       </div>
       <div class="details-grid">
         <div class="detail-tile"><span>Remaining Principal</span><strong class="tabular">${fmtLoanMoney(m.remainingPrincipal, loan)}</strong></div>
