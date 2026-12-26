@@ -875,13 +875,13 @@
               <div class="panel-header">
                 <div>
                   <h2 class="panel-title">Security &amp; App Lock</h2>
-                  <p class="panel-sub">PIN is stored locally as a salted SHA-256 hash</p>
+                  <p class="panel-sub">PIN uses PBKDF2-SHA256 (100k iterations) with retry cooldown</p>
                 </div>
                 <span class="status-badge badge-settled" id="pinStatusBadge">Off</span>
               </div>
               <div class="panel-body">
                 <div class="form-group">
-                  <label for="setAutoLock">Auto-Lock When App Is Hidden</label>
+                  <label for="setAutoLock">Auto-Lock (Idle or Hidden)</label>
                   <select id="setAutoLock">
                     <option value="0">Immediately</option>
                     <option value="1">After 1 minute</option>
@@ -896,7 +896,7 @@
                   <button type="button" class="btn btn-ghost btn-sm text-danger hidden" id="disablePinBtn">Disable PIN</button>
                   <button type="button" class="btn btn-secondary btn-sm hidden" id="lockNowBtn">Lock Now</button>
                 </div>
-                <p class="help-note">Your financial data never leaves this browser. Note: forgotten PINs cannot be recovered from a server — clearing browser site data removes the lock along with stored data, so keep JSON backups safe.</p>
+                <p class="help-note">Important: PIN lock protects the app UI against casual access and auto-locks on idle or tab hide, but browser <code>localStorage</code> remains unencrypted so existing data and backups stay recoverable. Keep your device locked and JSON backups stored safely.</p>
               </div>
             </article>
 

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'pennywise-cache-v10';
+const CACHE_NAME = 'pennywise-cache-v11';
 const APP_ASSETS = [
   './',
   './index.html',

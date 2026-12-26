@@ -120,6 +120,10 @@
       pinSalt: '',
       pinHash: '',
       pinLength: 4,
+      pinAlgo: 'pbkdf2-sha256-v1',
+      pinIterations: 100000,
+      failedAttempts: 0,
+      lockoutUntil: 0,
       autoLockMinutes: 5, // 0 = immediate on hide, -1 = never
     },
   };
@@ -564,6 +568,10 @@
         pinSalt: String(secSrc.pinSalt || ''),
         pinHash: String(secSrc.pinHash || ''),
         pinLength: secSrc.pinLength === 6 ? 6 : 4,
+        pinAlgo: secSrc.pinAlgo === 'pbkdf2-sha256-v1' ? 'pbkdf2-sha256-v1' : 'sha256',
+        pinIterations: Number.isFinite(Number(secSrc.pinIterations)) && Number(secSrc.pinIterations) >= 1000 ? Math.min(1000000, Math.round(Number(secSrc.pinIterations))) : 100000,
+        failedAttempts: Math.max(0, Math.round(Number(secSrc.failedAttempts) || 0)),
+        lockoutUntil: Math.max(0, Number(secSrc.lockoutUntil) || 0),
         autoLockMinutes: Number.isFinite(Number(secSrc.autoLockMinutes)) ? Number(secSrc.autoLockMinutes) : 5,
       },
     };
@@ -1537,7 +1545,10 @@
     return ok;
   }
 
-  // --- Salted SHA-256 PIN Security (works on HTTPS, localhost, AND file://) ---
+  // --- PIN Security: PBKDF2-SHA256 (100k iterations) + Legacy Salted SHA-256 Compatibility ---
+
+  const PIN_PBKDF2_ALGO = 'pbkdf2-sha256-v1';
+  const PIN_PBKDF2_ITERATIONS = 100000;
 
   function generateSalt() {
     if (global.crypto && typeof global.crypto.getRandomValues === 'function') {
@@ -1545,7 +1556,26 @@
       global.crypto.getRandomValues(bytes);
       return Array.from(bytes).map((b) => b.toString(16).padStart(2, '0')).join('');
     }
-    return `${Date.now().toString(16)}${Math.random().toString(16).slice(2)}`;
+    throw new Error('Secure random number generator (crypto.getRandomValues) is unavailable.');
+  }
+
+  function timingSafeEqual(a, b) {
+    const strA = String(a ?? '');
+    const strB = String(b ?? '');
+    if (strA.length !== strB.length) return false;
+    let diff = 0;
+    for (let i = 0; i < strA.length; i++) {
+      diff |= strA.charCodeAt(i) ^ strB.charCodeAt(i);
+    }
+    return diff === 0;
+  }
+
+  function getPinLockoutMs(failedAttempts) {
+    const count = Math.max(0, Math.round(Number(failedAttempts) || 0));
+    if (count < 5) return 0;
+    // 5th fail: 30s, 6th: 60s, 7th: 120s ... capped at 15 minutes
+    const exp = Math.min(5, count - 5);
+    return Math.min(15 * 60 * 1000, 30 * 1000 * Math.pow(2, exp));
   }
 
   // Pure JS SHA-256 fallback so PIN hashing works even on file:// where crypto.subtle is unavailable
@@ -1614,6 +1644,31 @@
     return result;
   }
 
+  async function hashPinPBKDF2(pin, salt, iterations) {
+    const iters = Math.max(10000, Math.round(Number(iterations) || PIN_PBKDF2_ITERATIONS));
+    const enc = new TextEncoder();
+    const keyMaterial = await global.crypto.subtle.importKey(
+      'raw',
+      enc.encode(`pw_v3:${String(pin)}`),
+      { name: 'PBKDF2' },
+      false,
+      ['deriveBits']
+    );
+    const bits = await global.crypto.subtle.deriveBits(
+      {
+        name: 'PBKDF2',
+        salt: enc.encode(`pw_salt:${String(salt)}`),
+        iterations: iters,
+        hash: 'SHA-256',
+      },
+      keyMaterial,
+      256
+    );
+    return Array.from(new Uint8Array(bits))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+  }
+
   async function hashPin(pin, salt) {
     const input = `pw_v2:${salt}:${String(pin)}`;
     if (global.crypto && global.crypto.subtle && typeof global.TextEncoder === 'function') {
@@ -1630,10 +1685,36 @@
     return sha256Fallback(input);
   }
 
+  async function createPinRecord(pin) {
+    const salt = generateSalt();
+    const canPBKDF2 = Boolean(global.crypto && global.crypto.subtle && typeof global.crypto.subtle.importKey === 'function' && typeof global.TextEncoder === 'function');
+    if (canPBKDF2) {
+      try {
+        const hash = await hashPinPBKDF2(pin, salt, PIN_PBKDF2_ITERATIONS);
+        return { pinSalt: salt, pinHash: hash, pinLength: String(pin).length, pinAlgo: PIN_PBKDF2_ALGO, pinIterations: PIN_PBKDF2_ITERATIONS };
+      } catch {
+        // fall back cleanly if Web Crypto is unavailable (e.g., file://)
+      }
+    }
+    const hash = await hashPin(pin, salt);
+    return { pinSalt: salt, pinHash: hash, pinLength: String(pin).length, pinAlgo: 'sha256', pinIterations: 1 };
+  }
+
   async function verifyPin(pin, security) {
     if (!security || !security.pinEnabled || !security.pinHash || !security.pinSalt) return true;
+    if (security.pinAlgo === PIN_PBKDF2_ALGO) {
+      const canPBKDF2 = Boolean(global.crypto && global.crypto.subtle && typeof global.crypto.subtle.importKey === 'function' && typeof global.TextEncoder === 'function');
+      if (!canPBKDF2) return false;
+      try {
+        const computed = await hashPinPBKDF2(pin, security.pinSalt, security.pinIterations || PIN_PBKDF2_ITERATIONS);
+        return timingSafeEqual(computed, security.pinHash);
+      } catch {
+        return false;
+      }
+    }
+    // Legacy salted SHA-256 verification (100% backwards-compatible)
     const computed = await hashPin(pin, security.pinSalt);
-    return computed === security.pinHash;
+    return timingSafeEqual(computed, security.pinHash);
   }
 
   global.PW = global.PW || {};
@@ -1718,6 +1799,10 @@
     downloadFile,
     copyText,
     generateSalt,
+    timingSafeEqual,
+    getPinLockoutMs,
+    createPinRecord,
+    hashPinPBKDF2,
     hashPin,
     verifyPin,
   };

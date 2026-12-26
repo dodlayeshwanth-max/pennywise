@@ -198,4 +198,43 @@ test('toCSV preserves BOM and applies csvCell to headers and rows', () => {
   assert.ok(out.includes("'=BAD(),-250"));
 });
 
-console.log(`\nALL ${passed} PENNYWISE TESTS PASSED!`);
+// --- 6. PIN Security (Task 5) ---
+test('Task 5: PIN lockout exponential backoff & timingSafeEqual', () => {
+  assert.strictEqual(C.getPinLockoutMs(0), 0);
+  assert.strictEqual(C.getPinLockoutMs(4), 0);
+  assert.strictEqual(C.getPinLockoutMs(5), 30000);
+  assert.strictEqual(C.getPinLockoutMs(6), 60000);
+  assert.strictEqual(C.getPinLockoutMs(7), 120000);
+  assert.strictEqual(C.getPinLockoutMs(20), 15 * 60 * 1000);
+
+  assert.strictEqual(C.timingSafeEqual('abc123', 'abc123'), true);
+  assert.strictEqual(C.timingSafeEqual('abc123', 'abc124'), false);
+  assert.strictEqual(C.timingSafeEqual('abc', 'abcd'), false);
+
+  const s1 = C.generateSalt();
+  assert.strictEqual(s1.length, 32);
+});
+
+(async () => {
+  // Legacy SHA-256 backwards compatibility check
+  const salt = '0102030405060708090a0b0c0d0e0f10';
+  const legacyHash = await C.hashPin('1234', salt);
+  const legacySec = { pinEnabled: true, pinSalt: salt, pinHash: legacyHash, pinLength: 4, pinAlgo: 'sha256' };
+  assert.strictEqual(await C.verifyPin('1234', legacySec), true);
+  assert.strictEqual(await C.verifyPin('9999', legacySec), false);
+  passed++;
+  console.log('PASS: Task 5: Legacy salted SHA-256 PIN remains backwards-compatible');
+
+  // normalizeSettings preserves new security defaults cleanly
+  const norm = C.normalizeSettings({ security: { pinEnabled: true, pinSalt: salt, pinHash: legacyHash } });
+  assert.strictEqual(norm.security.pinAlgo, 'sha256');
+  assert.strictEqual(norm.security.failedAttempts, 0);
+  assert.strictEqual(norm.security.lockoutUntil, 0);
+  passed++;
+  console.log('PASS: Task 5: normalizeSettings preserves legacy PIN and defaults lockout state');
+
+  console.log(`\nALL ${passed} PENNYWISE TESTS PASSED!`);
+})().catch((err) => {
+  console.error('FAIL:', err);
+  process.exit(1);
+});

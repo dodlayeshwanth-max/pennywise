@@ -21,6 +21,7 @@
   let settings = C.normalizeSettings(null);
   let syncState = { status: 'unconfigured', message: 'Local', lastSyncAt: null, user: null };
   let syncTimer = null;
+  let idleLockTimer = null;
 
   let ui = {
     activeView: 'dashboard',
@@ -2549,11 +2550,27 @@
 
   // --- PIN Lock Screen ---
 
+  function resetIdleLockTimer() {
+    if (idleLockTimer) {
+      clearTimeout(idleLockTimer);
+      idleLockTimer = null;
+    }
+    if (!settings.security.pinEnabled || ui.isLocked || settings.security.autoLockMinutes <= 0) return;
+    idleLockTimer = setTimeout(() => {
+      if (settings.security.pinEnabled && !ui.isLocked) showLockScreen();
+    }, settings.security.autoLockMinutes * 60000);
+  }
+
   function showLockScreen() {
     if (!settings.security.pinEnabled) return;
+    if (idleLockTimer) {
+      clearTimeout(idleLockTimer);
+      idleLockTimer = null;
+    }
     ui.isLocked = true;
     ui.pinBuffer = '';
-    $('lockError').textContent = '';
+    const remMs = (Number(settings.security.lockoutUntil) || 0) - Date.now();
+    $('lockError').textContent = remMs > 0 ? `Too many attempts. Try again in ${Math.ceil(remMs / 1000)}s.` : '';
     renderPinDots();
     $('lockOverlay').classList.remove('hidden');
   }
@@ -2562,6 +2579,7 @@
     ui.isLocked = false;
     ui.pinBuffer = '';
     $('lockOverlay').classList.add('hidden');
+    resetIdleLockTimer();
   }
 
   function renderPinDots() {
@@ -2573,6 +2591,12 @@
 
   async function handlePinDigit(key) {
     const len = settings.security.pinLength || 4;
+    const remMs = (Number(settings.security.lockoutUntil) || 0) - Date.now();
+    if (remMs > 0) {
+      $('lockError').textContent = `Locked for ${Math.ceil(remMs / 1000)}s after repeated failed attempts.`;
+      return;
+    }
+
     $('lockError').textContent = '';
     if (key === 'clear') { ui.pinBuffer = ''; renderPinDots(); return; }
     if (key === 'back') { ui.pinBuffer = ui.pinBuffer.slice(0, -1); renderPinDots(); return; }
@@ -2582,11 +2606,41 @@
     renderPinDots();
 
     if (ui.pinBuffer.length === len) {
-      const ok = await C.verifyPin(ui.pinBuffer, settings.security);
+      const entered = ui.pinBuffer;
+      const ok = await C.verifyPin(entered, settings.security);
       if (ok) {
+        let changed = false;
+        if ((settings.security.failedAttempts || 0) > 0 || (settings.security.lockoutUntil || 0) > 0) {
+          settings.security.failedAttempts = 0;
+          settings.security.lockoutUntil = 0;
+          changed = true;
+        }
+        // Transparently upgrade legacy single-round SHA-256 PINs to PBKDF2 when available
+        if (settings.security.pinAlgo !== 'pbkdf2-sha256-v1') {
+          try {
+            const upgraded = await C.createPinRecord(entered);
+            if (upgraded && upgraded.pinAlgo === 'pbkdf2-sha256-v1') {
+              Object.assign(settings.security, upgraded);
+              changed = true;
+            }
+          } catch {
+            // keep existing valid PIN hash if upgrade fails
+          }
+        }
+        if (changed) persistSettings();
         hideLockScreen();
       } else {
-        $('lockError').textContent = 'Incorrect PIN. Please try again.';
+        const nextFails = (Number(settings.security.failedAttempts) || 0) + 1;
+        settings.security.failedAttempts = nextFails;
+        const lockMs = C.getPinLockoutMs(nextFails);
+        if (lockMs > 0) {
+          settings.security.lockoutUntil = Date.now() + lockMs;
+          $('lockError').textContent = `Too many attempts. Locked for ${Math.ceil(lockMs / 1000)}s.`;
+        } else {
+          const left = 5 - nextFails;
+          $('lockError').textContent = `Incorrect PIN. ${left} attempt${left === 1 ? '' : 's'} left before cooldown.`;
+        }
+        persistSettings();
         const dots = $('pinDots');
         dots.classList.remove('shake');
         void dots.offsetWidth;
@@ -2826,7 +2880,7 @@
       }
     });
 
-    // Auto-lock on visibility hide
+    // Auto-lock on visibility hide and inactivity timeout
     document.addEventListener('visibilitychange', () => {
       if (!settings.security.pinEnabled || settings.security.autoLockMinutes < 0) return;
       if (document.hidden) {
@@ -2836,6 +2890,9 @@
         if (elapsedMin >= settings.security.autoLockMinutes) showLockScreen();
         ui.hiddenAt = null;
       }
+    });
+    ['pointerdown', 'keydown', 'touchstart', 'scroll'].forEach((evtName) => {
+      document.addEventListener(evtName, resetIdleLockTimer, { passive: true });
     });
 
     // Selective Automation toggle / field changes
@@ -3183,6 +3240,7 @@
     $('setAutoLock').addEventListener('change', (e) => {
       settings.security.autoLockMinutes = Number(e.target.value);
       persistSettings();
+      resetIdleLockTimer();
       showToast('Auto-lock timing updated.');
     });
 
@@ -3194,8 +3252,9 @@
         message: 'Anyone opening PennyWise in this browser will be able to view your ledger without a PIN.',
         label: 'Disable PIN',
         onConfirm: () => {
-          settings.security = { pinEnabled: false, pinSalt: '', pinHash: '', pinLength: 4, autoLockMinutes: 5 };
+          settings.security = { pinEnabled: false, pinSalt: '', pinHash: '', pinLength: 4, pinAlgo: 'pbkdf2-sha256-v1', pinIterations: 100000, failedAttempts: 0, lockoutUntil: 0, autoLockMinutes: 5 };
           persistSettings();
+          resetIdleLockTimer();
           render();
           showToast('PIN lock disabled.');
         },
@@ -3214,13 +3273,23 @@
         $('pinSetupError').textContent = 'PINs do not match.';
         return;
       }
-      const salt = C.generateSalt();
-      const hash = await C.hashPin(pin, salt);
+      let rec;
+      try {
+        rec = await C.createPinRecord(pin);
+      } catch (err) {
+        $('pinSetupError').textContent = err.message || 'Could not enable PIN lock in this browser.';
+        return;
+      }
       settings.security.pinEnabled = true;
-      settings.security.pinSalt = salt;
-      settings.security.pinHash = hash;
-      settings.security.pinLength = pin.length;
+      settings.security.pinSalt = rec.pinSalt;
+      settings.security.pinHash = rec.pinHash;
+      settings.security.pinLength = rec.pinLength;
+      settings.security.pinAlgo = rec.pinAlgo;
+      settings.security.pinIterations = rec.pinIterations;
+      settings.security.failedAttempts = 0;
+      settings.security.lockoutUntil = 0;
       persistSettings();
+      resetIdleLockTimer();
       closeModal($('pinSetupModal'));
       render();
       showToast('PIN lock enabled!', 'success');
