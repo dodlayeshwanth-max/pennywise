@@ -871,6 +871,9 @@
     PW.ui.$('authTabSignIn').classList.toggle('active', mode === 'signin');
     PW.ui.$('authTabSignUp').classList.toggle('active', isSignUp);
     if (PW.ui.$('authTabsRow')) PW.ui.$('authTabsRow').classList.toggle('hidden', isRecovery);
+    if (PW.ui.$('authGoogleBtn')) PW.ui.$('authGoogleBtn').classList.toggle('hidden', isRecovery);
+    const divider = document.querySelector('.auth-divider');
+    if (divider) divider.classList.toggle('hidden', isRecovery);
     if (PW.ui.$('authEmailGroup')) PW.ui.$('authEmailGroup').classList.toggle('hidden', isRecovery);
     PW.ui.$('authEmailInput').required = !isRecovery;
 
@@ -903,6 +906,26 @@
           : 'Sign In';
     PW.ui.$('authForgotBtn').textContent = isForgot ? 'Back to Sign In' : 'Forgot password?';
     PW.ui.$('authForgotBtn').classList.toggle('hidden', isRecovery);
+  }
+
+  async function handleGoogleSignIn() {
+    PW.ui.$('authError').textContent = '';
+    PW.ui.$('authSuccess').classList.add('hidden');
+    if (PW.ui.$('authResendBtn')) PW.ui.$('authResendBtn').classList.add('hidden');
+    if (!SYNC || !SYNC.isConfigured()) {
+      PW.ui.$('authError').textContent = 'Cloud authentication is currently unavailable. Please try again later.';
+      return;
+    }
+    const btn = PW.ui.$('authGoogleBtn');
+    if (btn) btn.disabled = true;
+    try {
+      const { error } = await SYNC.signInWithGoogle();
+      if (error) throw error;
+      // On success Supabase redirects the browser to Google's account picker
+    } catch (err) {
+      PW.ui.$('authError').textContent = SYNC.formatAuthError ? SYNC.formatAuthError(err) : (err.message || 'Google Sign-In failed.');
+      if (btn) btn.disabled = false;
+    }
   }
 
   async function handleResendConfirmation() {
@@ -1143,6 +1166,7 @@
     openAuthOverlay,
     closeAuthOverlay,
     setAuthMode,
+    handleGoogleSignIn,
     handleResendConfirmation,
     handleAuthSubmit,
     resetIdleLockTimer,

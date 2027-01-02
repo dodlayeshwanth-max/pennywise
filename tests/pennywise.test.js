@@ -253,6 +253,8 @@ test('Task 5: PIN lockout exponential backoff & timingSafeEqual', () => {
   assert.ok(/Incorrect email or password/i.test(SYNC.formatAuthError({ message: 'Invalid login credentials' })));
   assert.ok(/Too many emails/i.test(SYNC.formatAuthError({ message: 'email rate limit exceeded' })));
   assert.ok(/already exists/i.test(SYNC.formatAuthError({ message: 'User already registered' })));
+  assert.ok(/not enabled in Supabase/i.test(SYNC.formatAuthError({ message: 'Unsupported provider: provider is not enabled' })));
+  assert.strictEqual(typeof SYNC.signInWithGoogle, 'function');
   passed++;
   console.log('PASS: Auth helpers normalize email, build clean redirect URL, and map Supabase errors');
 

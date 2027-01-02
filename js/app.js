@@ -407,6 +407,7 @@
     PW.ui.$('openAuthModalBtn').addEventListener('click', () => PW.modals.openAuthOverlay('signin'));
     PW.ui.$('authTabSignIn').addEventListener('click', () => PW.modals.setAuthMode('signin'));
     PW.ui.$('authTabSignUp').addEventListener('click', () => PW.modals.setAuthMode('signup'));
+    if (PW.ui.$('authGoogleBtn')) PW.ui.$('authGoogleBtn').addEventListener('click', PW.modals.handleGoogleSignIn);
     PW.ui.$('authForgotBtn').addEventListener('click', () => PW.modals.setAuthMode(PW.state.ui.authMode === 'forgot' ? 'signin' : 'forgot'));
     if (PW.ui.$('authResendBtn')) PW.ui.$('authResendBtn').addEventListener('click', PW.modals.handleResendConfirmation);
     if (PW.ui.$('authTogglePasswordBtn')) PW.ui.$('authTogglePasswordBtn').addEventListener('click', () => {

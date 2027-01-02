@@ -46,6 +46,9 @@
   function formatAuthError(err) {
     const raw = (err && err.message) ? String(err.message) : String(err || '');
     const lower = raw.toLowerCase();
+    if (/unsupported provider|provider is not enabled/i.test(lower)) {
+      return 'Google Sign-In is not enabled in Supabase yet. Enable it in Supabase Dashboard → Authentication → Providers → Google, or use Email / Local Mode for now.';
+    }
     if (/invalid login credentials/i.test(raw)) {
       return 'Incorrect email or password. If you just created your account, confirm your email first — or tap "Forgot password?" to reset.';
     }
@@ -309,6 +312,19 @@
       email: normalizeEmail(email),
       password: String(password || ''),
       ...opts,
+    });
+  }
+
+  async function signInWithGoogle() {
+    const res = await initClient();
+    if (!res.ready) return { error: { message: 'Cloud service is currently unavailable. Check your internet connection and try again.' } };
+    const redirect = getAuthRedirectUrl();
+    return client.auth.signInWithOAuth({
+      provider: 'google',
+      options: {
+        ...(redirect ? { redirectTo: redirect } : {}),
+        queryParams: { prompt: 'select_account' },
+      },
     });
   }
 
@@ -652,6 +668,7 @@
     initClient,
     signUp,
     signIn,
+    signInWithGoogle,
     resendConfirmationEmail,
     sendPasswordReset,
     updatePassword,
