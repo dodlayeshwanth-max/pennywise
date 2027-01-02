@@ -10,6 +10,7 @@
   let currentUser = null;
   let realtimeChannel = null;
   let syncInFlight = false;
+  let lastPushAt = 0;
   let initPromise = null;
   let authListeners = {
     onAuthChange: () => {},
@@ -280,10 +281,13 @@
     if (!client || !currentUser || currentUser.id !== expectedUserId || realtimeChannel) return;
     let debounceTimer = null;
     const schedulePull = () => {
+      // Ignore our own recent write echoes so tabs don't bounce pulls in a loop
+      if (Date.now() - lastPushAt < 2500) return;
       if (debounceTimer) clearTimeout(debounceTimer);
       debounceTimer = setTimeout(() => {
         // Guard against stale callbacks after logout / account switch
         if (!currentUser || currentUser.id !== expectedUserId) return;
+        if (Date.now() - lastPushAt < 2500) return;
         if (typeof authListeners.onRemoteData === 'function') authListeners.onRemoteData(expectedUserId);
       }, 450);
     };
@@ -689,6 +693,7 @@
         const results = await Promise.all(pushOps);
         const failed = results.find((r) => r && r.error);
         if (failed) throw failed.error;
+        lastPushAt = Date.now();
       }
 
       // Append-only audit log sync (ignoreDuplicates matches RLS without UPDATE policy; non-blocking)
@@ -731,9 +736,33 @@
         lastSyncAt: nowIso,
       };
     } catch (err) {
+      const msg = err && err.message ? String(err.message) : String(err || 'Sync failed');
+      const isAuthErr =
+        (err && (err.code === '42501' || err.status === 401)) ||
+        /jwt expired|invalid.*refresh.*token|permission denied/i.test(msg);
+
+      if (isAuthErr && client) {
+        try {
+          const { data: refData, error: refErr } = await client.auth.refreshSession();
+          if (!refErr && refData && refData.session && refData.session.user) {
+            currentUser = refData.session.user;
+            emitStatus('offline', 'Session refreshed — retrying sync');
+            return { ok: false, reason: 'auth-refreshed', error: 'Session refreshed. Please tap Sync Now once more.' };
+          }
+        } catch {
+          // fall through to clean local sign-out
+        }
+        removeRealtimeChannel();
+        try { await client.auth.signOut({ scope: 'local' }); } catch { /* ignore */ }
+        currentUser = null;
+        emitStatus('signed-out', 'Session expired — sign in again');
+        if (typeof authListeners.onAuthChange === 'function') authListeners.onAuthChange(null, 'SIGNED_OUT');
+        return { ok: false, reason: 'session-expired', error: 'Your sign-in session expired. Please sign in again to resume syncing.' };
+      }
+
       console.error('PennyWise sync error:', err);
-      emitStatus('error', err.message || 'Sync failed');
-      return { ok: false, reason: 'error', error: err.message };
+      emitStatus('error', msg);
+      return { ok: false, reason: 'error', error: msg };
     } finally {
       syncInFlight = false;
     }
