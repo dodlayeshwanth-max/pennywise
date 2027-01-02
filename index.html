@@ -29,22 +29,30 @@
         <p class="lock-subtitle" id="authSubtitle">Sign in with your email to sync phone &amp; laptop in real time</p>
       </div>
 
-      <div class="segmented-control" role="tablist" aria-label="Authentication mode" style="margin-bottom:14px;">
+      <div class="segmented-control" id="authTabsRow" role="tablist" aria-label="Authentication mode" style="margin-bottom:14px;">
         <button type="button" class="seg-btn active" id="authTabSignIn" data-auth-tab="signin">Sign In</button>
         <button type="button" class="seg-btn" id="authTabSignUp" data-auth-tab="signup">Create Account</button>
       </div>
 
       <form id="authForm" class="auth-form" novalidate>
-        <div class="form-group">
+        <div class="form-group" id="authEmailGroup">
           <label for="authEmailInput">Email Address</label>
-          <input type="email" id="authEmailInput" placeholder="you@example.com" autocomplete="email" required />
+          <input type="email" id="authEmailInput" placeholder="you@example.com" autocomplete="email" autocapitalize="none" spellcheck="false" required />
         </div>
         <div class="form-group" id="authPasswordGroup">
-          <label for="authPasswordInput">Password</label>
-          <input type="password" id="authPasswordInput" placeholder="Min. 6 characters" autocomplete="current-password" minlength="6" required />
+          <label for="authPasswordInput" id="authPasswordLabel">Password</label>
+          <div class="password-input-wrap">
+            <input type="password" id="authPasswordInput" placeholder="Min. 6 characters" autocomplete="current-password" minlength="6" required />
+            <button type="button" class="password-toggle-btn" id="authTogglePasswordBtn" aria-label="Toggle password visibility">Show</button>
+          </div>
+        </div>
+        <div class="form-group hidden" id="authConfirmPasswordGroup">
+          <label for="authConfirmPasswordInput">Confirm New Password</label>
+          <input type="password" id="authConfirmPasswordInput" placeholder="Re-enter new password" autocomplete="new-password" minlength="6" />
         </div>
         <p class="field-error" id="authError"></p>
         <p class="auth-success hidden" id="authSuccess"></p>
+        <button type="button" class="link-btn hidden" id="authResendBtn" style="align-self:flex-start;">Resend confirmation email</button>
         <button type="submit" class="btn btn-primary btn-block" id="authSubmitBtn">Sign In</button>
       </form>
 

@@ -408,6 +408,15 @@
     PW.ui.$('authTabSignIn').addEventListener('click', () => PW.modals.setAuthMode('signin'));
     PW.ui.$('authTabSignUp').addEventListener('click', () => PW.modals.setAuthMode('signup'));
     PW.ui.$('authForgotBtn').addEventListener('click', () => PW.modals.setAuthMode(PW.state.ui.authMode === 'forgot' ? 'signin' : 'forgot'));
+    if (PW.ui.$('authResendBtn')) PW.ui.$('authResendBtn').addEventListener('click', PW.modals.handleResendConfirmation);
+    if (PW.ui.$('authTogglePasswordBtn')) PW.ui.$('authTogglePasswordBtn').addEventListener('click', () => {
+      const inp = PW.ui.$('authPasswordInput');
+      const conf = PW.ui.$('authConfirmPasswordInput');
+      const show = inp.type === 'password';
+      inp.type = show ? 'text' : 'password';
+      if (conf) conf.type = show ? 'text' : 'password';
+      PW.ui.$('authTogglePasswordBtn').textContent = show ? 'Hide' : 'Show';
+    });
     PW.ui.$('authLocalBtn').addEventListener('click', PW.modals.closeAuthOverlay);
     PW.ui.$('authForm').addEventListener('submit', PW.modals.handleAuthSubmit);
 
@@ -828,8 +837,15 @@
     // Initialize Supabase Auth & isolated per-user sync non-blockingly
     if (SYNC) {
       SYNC.setListeners({
-        onAuthChange: (user) => {
-          PW.state.activateUserContext(user, { force: true });
+        onAuthChange: (user, event) => {
+          if (user) PW.modals.closeAuthOverlay();
+          // Skip forced double-reset if activateUserContext already owns this user
+          if (user && C.getActiveUserId() === user.id && event === 'SIGNED_IN') return;
+          if (!user && C.getActiveUserId() === null && event === 'SIGNED_OUT') return;
+          PW.state.activateUserContext(user, { force: event !== 'SIGNED_IN' && event !== 'SIGNED_OUT' });
+        },
+        onPasswordRecovery: () => {
+          PW.modals.openAuthOverlay('recovery');
         },
         onSyncStatus: (st) => {
           PW.state.syncState = st;

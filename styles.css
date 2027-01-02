@@ -1168,6 +1168,22 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .auth-form { display: flex; flex-direction: column; gap: 12px; }
 .auth-success { margin: 0; font-size: 0.8rem; color: var(--success); background: var(--success-bg); border: 1px solid var(--success-border); border-radius: 8px; padding: 8px 10px; }
 .auth-links { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-top: 14px; font-size: 0.8rem; flex-wrap: wrap; }
+.password-input-wrap { position: relative; display: flex; align-items: center; }
+.password-input-wrap input { width: 100%; padding-right: 58px; }
+.password-toggle-btn {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  border: 0;
+  background: transparent;
+  color: var(--primary);
+  font-size: 0.76rem;
+  font-weight: 700;
+  padding: 6px 8px;
+  cursor: pointer;
+}
+.password-toggle-btn:hover { text-decoration: underline; }
 .auth-setup-note { margin-top: 14px; padding: 10px 12px; border-radius: 10px; background: var(--warning-bg); border: 1px solid var(--warning-border); color: var(--warning); font-size: 0.78rem; line-height: 1.45; }
 
 /* Approval Banner on Dashboard */

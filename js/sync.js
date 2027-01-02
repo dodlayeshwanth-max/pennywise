@@ -10,11 +10,65 @@
   let currentUser = null;
   let realtimeChannel = null;
   let syncInFlight = false;
-  let listeners = {
+  let initPromise = null;
+  let authListeners = {
     onAuthChange: () => {},
+    onPasswordRecovery: () => {},
     onSyncStatus: () => {},
     onRemoteData: () => {},
   };
+
+  function getAuthRedirectUrl() {
+    if (!global.location || !global.location.origin) return undefined;
+    // Never redirect to file:// or blob: URLs; use clean origin + pathname
+    if (!/^https?:$/i.test(global.location.protocol)) return undefined;
+    return `${global.location.origin}${global.location.pathname}`;
+  }
+
+  function normalizeEmail(email) {
+    return String(email || '').trim().toLowerCase();
+  }
+
+  function waitForSupabaseLibrary(timeoutMs) {
+    if (isLibraryLoaded()) return Promise.resolve(true);
+    const limit = Number.isFinite(timeoutMs) ? timeoutMs : 3000;
+    const start = Date.now();
+    return new Promise((resolve) => {
+      const tick = () => {
+        if (isLibraryLoaded()) { resolve(true); return; }
+        if (Date.now() - start >= limit) { resolve(false); return; }
+        setTimeout(tick, 80);
+      };
+      tick();
+    });
+  }
+
+  function formatAuthError(err) {
+    const raw = (err && err.message) ? String(err.message) : String(err || '');
+    const lower = raw.toLowerCase();
+    if (/invalid login credentials/i.test(raw)) {
+      return 'Incorrect email or password. If you just created your account, confirm your email first — or tap "Forgot password?" to reset.';
+    }
+    if (/email not confirmed/i.test(raw)) {
+      return 'Please confirm your email address before signing in. Check your inbox/spam or tap "Resend confirmation email" below.';
+    }
+    if (/rate limit/i.test(lower) || /over_email_send_rate_limit/i.test(lower)) {
+      return 'Too many emails sent recently (free tier limit ~2–4/hour). Wait a bit, or disable "Confirm email" / connect Resend SMTP in Supabase Auth settings.';
+    }
+    if (/only request this after\s+(\d+)\s+second/i.test(raw)) {
+      return raw;
+    }
+    if (/user already registered|already exists/i.test(raw)) {
+      return 'An account with this email already exists. Switch to "Sign In" or tap "Forgot password?".';
+    }
+    if (/failed to fetch|networkerror/i.test(lower)) {
+      return 'Network error — check your internet connection and try again.';
+    }
+    if (/password should be at least/i.test(raw)) {
+      return 'Password must be at least 6 characters long.';
+    }
+    return raw || 'Authentication failed. Please try again.';
+  }
 
   function getConfig() {
     const fileCfg = (global.PW && global.PW.cloudConfig) || {};
@@ -117,7 +171,7 @@
   }
 
   function emitStatus(status, message) {
-    listeners.onSyncStatus({ status, message: message || '', lastSyncAt: getLastSyncAt(), user: currentUser });
+    authListeners.onSyncStatus({ status, message: message || '', lastSyncAt: getLastSyncAt(), user: currentUser });
   }
 
   function removeRealtimeChannel() {
@@ -128,7 +182,7 @@
   }
 
   function setListeners(cbs) {
-    listeners = { ...listeners, ...(cbs || {}) };
+    authListeners = { ...authListeners, ...(cbs || {}) };
   }
 
   async function initClient() {
@@ -137,60 +191,86 @@
       emitStatus('unconfigured', 'Local mode');
       return { ready: false, reason: 'unconfigured' };
     }
-    if (!isLibraryLoaded()) {
-      emitStatus('offline', navigator.onLine ? 'Cloud library unavailable' : 'Offline');
-      return { ready: false, reason: 'library' };
-    }
     if (client) return { ready: true, user: currentUser };
+    if (initPromise) return initPromise;
 
-    const cfg = getConfig();
-    try {
-      client = global.supabase.createClient(cfg.url, cfg.anonKey, {
-        auth: {
-          persistSession: true,
-          autoRefreshToken: true,
-          detectSessionInUrl: true,
-        },
-      });
+    initPromise = (async () => {
+      const loaded = await waitForSupabaseLibrary(3000);
+      if (!loaded) {
+        emitStatus('offline', navigator.onLine ? 'Cloud library unavailable' : 'Offline');
+        initPromise = null;
+        return { ready: false, reason: 'library' };
+      }
 
-      const { data: sessionData } = await client.auth.getSession();
-      currentUser = sessionData && sessionData.session ? sessionData.session.user : null;
+      const cfg = getConfig();
+      try {
+        client = global.supabase.createClient(cfg.url, cfg.anonKey, {
+          auth: {
+            persistSession: true,
+            autoRefreshToken: true,
+            detectSessionInUrl: true,
+          },
+        });
 
-      client.auth.onAuthStateChange((_event, session) => {
-        const nextUser = session ? session.user : null;
-        const prevId = currentUser ? currentUser.id : null;
-        const nextId = nextUser ? nextUser.id : null;
-        const changed = prevId !== nextId;
+        const { data: sessionData } = await client.auth.getSession();
+        currentUser = sessionData && sessionData.session ? sessionData.session.user : null;
 
-        if (changed) {
-          removeRealtimeChannel();
-        }
-        currentUser = nextUser;
+        client.auth.onAuthStateChange((event, session) => {
+          const nextUser = session ? session.user : null;
+          const prevId = currentUser ? currentUser.id : null;
+          const nextId = nextUser ? nextUser.id : null;
+          const changed = prevId !== nextId;
+
+          if (event === 'PASSWORD_RECOVERY' && nextUser) {
+            currentUser = nextUser;
+            subscribeRealtime(currentUser.id);
+            authListeners.onPasswordRecovery(currentUser);
+            return;
+          }
+
+          if (changed) {
+            removeRealtimeChannel();
+          }
+          currentUser = nextUser;
+
+          if (event === 'INITIAL_SESSION') {
+            if (currentUser) {
+              subscribeRealtime(currentUser.id);
+              emitStatus(navigator.onLine ? 'synced' : 'offline', currentUser.email);
+            } else {
+              emitStatus('signed-out', 'Sign in to sync');
+            }
+            return;
+          }
+
+          if (currentUser) {
+            subscribeRealtime(currentUser.id);
+            if (changed || event === 'SIGNED_IN') authListeners.onAuthChange(currentUser, event);
+            emitStatus(navigator.onLine ? 'synced' : 'offline', currentUser.email);
+          } else {
+            if (changed || event === 'SIGNED_OUT') authListeners.onAuthChange(null, event);
+            emitStatus('signed-out', 'Sign in to sync');
+          }
+        });
 
         if (currentUser) {
           subscribeRealtime(currentUser.id);
-          if (changed) listeners.onAuthChange(currentUser);
           emitStatus(navigator.onLine ? 'synced' : 'offline', currentUser.email);
         } else {
-          if (changed) listeners.onAuthChange(null);
           emitStatus('signed-out', 'Sign in to sync');
         }
-      });
 
-      if (currentUser) {
-        subscribeRealtime(currentUser.id);
-        emitStatus(navigator.onLine ? 'synced' : 'offline', currentUser.email);
-      } else {
-        emitStatus('signed-out', 'Sign in to sync');
+        return { ready: true, user: currentUser };
+      } catch (err) {
+        console.error('PennyWise sync init error:', err);
+        client = null;
+        initPromise = null;
+        emitStatus('error', err.message || 'Connection error');
+        return { ready: false, reason: 'error', error: err.message };
       }
+    })();
 
-      return { ready: true, user: currentUser };
-    } catch (err) {
-      console.error('PennyWise sync init error:', err);
-      client = null;
-      emitStatus('error', err.message || 'Connection error');
-      return { ready: false, reason: 'error', error: err.message };
-    }
+    return initPromise;
   }
 
   function subscribeRealtime(expectedUserId) {
@@ -201,7 +281,7 @@
       debounceTimer = setTimeout(() => {
         // Guard against stale callbacks after logout / account switch
         if (!currentUser || currentUser.id !== expectedUserId) return;
-        if (typeof listeners.onRemoteData === 'function') listeners.onRemoteData(expectedUserId);
+        if (typeof authListeners.onRemoteData === 'function') authListeners.onRemoteData(expectedUserId);
       }, 450);
     };
 
@@ -222,28 +302,50 @@
 
   async function signUp(email, password) {
     const res = await initClient();
-    if (!res.ready) return { error: { message: 'Cloud service is currently unavailable. Please try again online.' } };
+    if (!res.ready) return { error: { message: 'Cloud service is currently unavailable. Check your internet connection and try again.' } };
+    const redirect = getAuthRedirectUrl();
+    const opts = redirect ? { options: { emailRedirectTo: redirect } } : {};
     return client.auth.signUp({
-      email: String(email || '').trim(),
+      email: normalizeEmail(email),
       password: String(password || ''),
+      ...opts,
     });
   }
 
   async function signIn(email, password) {
     const res = await initClient();
-    if (!res.ready) return { error: { message: 'Cloud service is currently unavailable. Please try again online.' } };
+    if (!res.ready) return { error: { message: 'Cloud service is currently unavailable. Check your internet connection and try again.' } };
     return client.auth.signInWithPassword({
-      email: String(email || '').trim(),
+      email: normalizeEmail(email),
       password: String(password || ''),
+    });
+  }
+
+  async function resendConfirmationEmail(email) {
+    const res = await initClient();
+    if (!res.ready) return { error: { message: 'Cloud service is currently unavailable. Check your internet connection and try again.' } };
+    const redirect = getAuthRedirectUrl();
+    return client.auth.resend({
+      type: 'signup',
+      email: normalizeEmail(email),
+      ...(redirect ? { options: { emailRedirectTo: redirect } } : {}),
     });
   }
 
   async function sendPasswordReset(email) {
     const res = await initClient();
-    if (!res.ready) return { error: { message: 'Cloud service is currently unavailable. Please try again online.' } };
-    return client.auth.resetPasswordForEmail(String(email || '').trim(), {
-      redirectTo: global.location.href.split('#')[0],
-    });
+    if (!res.ready) return { error: { message: 'Cloud service is currently unavailable. Check your internet connection and try again.' } };
+    const redirect = getAuthRedirectUrl();
+    return client.auth.resetPasswordForEmail(
+      normalizeEmail(email),
+      redirect ? { redirectTo: redirect } : undefined
+    );
+  }
+
+  async function updatePassword(newPassword) {
+    const res = await initClient();
+    if (!res.ready) return { error: { message: 'Cloud service is currently unavailable. Check your internet connection and try again.' } };
+    return client.auth.updateUser({ password: String(newPassword || '') });
   }
 
   async function signOut() {
@@ -550,8 +652,13 @@
     initClient,
     signUp,
     signIn,
+    resendConfirmationEmail,
     sendPasswordReset,
+    updatePassword,
     signOut,
+    formatAuthError,
+    normalizeEmail,
+    getAuthRedirectUrl,
     syncAll,
     mergeRecordsById,
     createPortalLink,

@@ -233,6 +233,29 @@ test('Task 5: PIN lockout exponential backoff & timingSafeEqual', () => {
   passed++;
   console.log('PASS: Task 5: normalizeSettings preserves legacy PIN and defaults lockout state');
 
+  // --- 7. Auth & Login Helpers ---
+  const syncSandbox = {
+    console, Math, Date, JSON, Object, Array, String, Number, Boolean, RegExp, Map, Set, Error, Promise,
+    setTimeout, clearTimeout,
+    navigator: { onLine: true },
+    location: { protocol: 'https:', origin: 'https://dodlayeshwanth-max.github.io', pathname: '/pennywise/' },
+    localStorage: createStorage(),
+    PW: { cloudConfig: { url: 'https://obiwbblxedkapmdkmfzy.supabase.co', anonKey: 'sb_publishable_test' } },
+  };
+  syncSandbox.window = syncSandbox;
+  syncSandbox.global = syncSandbox;
+  vm.runInNewContext(fs.readFileSync(path.join(ROOT, 'js/sync.js'), 'utf8'), syncSandbox, { filename: 'sync.js' });
+  const SYNC = syncSandbox.PW.sync;
+
+  assert.strictEqual(SYNC.normalizeEmail('  User@Example.COM '), 'user@example.com');
+  assert.strictEqual(SYNC.getAuthRedirectUrl(), 'https://dodlayeshwanth-max.github.io/pennywise/');
+  assert.ok(/confirm your email/i.test(SYNC.formatAuthError({ message: 'Email not confirmed' })));
+  assert.ok(/Incorrect email or password/i.test(SYNC.formatAuthError({ message: 'Invalid login credentials' })));
+  assert.ok(/Too many emails/i.test(SYNC.formatAuthError({ message: 'email rate limit exceeded' })));
+  assert.ok(/already exists/i.test(SYNC.formatAuthError({ message: 'User already registered' })));
+  passed++;
+  console.log('PASS: Auth helpers normalize email, build clean redirect URL, and map Supabase errors');
+
   console.log(`\nALL ${passed} PENNYWISE TESTS PASSED!`);
 })().catch((err) => {
   console.error('FAIL:', err);

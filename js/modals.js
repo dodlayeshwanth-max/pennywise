@@ -840,34 +840,118 @@
   function openAuthOverlay(mode = 'signin') {
     setAuthMode(mode);
     PW.ui.$('authOverlay').classList.remove('hidden');
+    const focusEl = mode === 'recovery' ? PW.ui.$('authPasswordInput') : PW.ui.$('authEmailInput');
+    if (focusEl) setTimeout(() => focusEl.focus(), 50);
   }
 
   function closeAuthOverlay() {
     PW.ui.$('authOverlay').classList.add('hidden');
+    if (PW.ui.$('authPasswordInput')) {
+      PW.ui.$('authPasswordInput').value = '';
+      PW.ui.$('authPasswordInput').type = 'password';
+    }
+    if (PW.ui.$('authConfirmPasswordInput')) {
+      PW.ui.$('authConfirmPasswordInput').value = '';
+      PW.ui.$('authConfirmPasswordInput').type = 'password';
+    }
+    if (PW.ui.$('authTogglePasswordBtn')) PW.ui.$('authTogglePasswordBtn').textContent = 'Show';
+    if (PW.ui.$('authResendBtn')) PW.ui.$('authResendBtn').classList.add('hidden');
   }
 
   function setAuthMode(mode) {
     PW.state.ui.authMode = mode;
     PW.ui.$('authError').textContent = '';
     PW.ui.$('authSuccess').classList.add('hidden');
+    if (PW.ui.$('authResendBtn')) PW.ui.$('authResendBtn').classList.add('hidden');
+
+    const isRecovery = mode === 'recovery';
+    const isForgot = mode === 'forgot';
+    const isSignUp = mode === 'signup';
+
     PW.ui.$('authTabSignIn').classList.toggle('active', mode === 'signin');
-    PW.ui.$('authTabSignUp').classList.toggle('active', mode === 'signup');
-    PW.ui.$('authPasswordGroup').classList.toggle('hidden', mode === 'forgot');
-    PW.ui.$('authPasswordInput').required = mode !== 'forgot';
-    PW.ui.$('authTitle').textContent = mode === 'signup' ? 'Create Your Account' : mode === 'forgot' ? 'Reset Password' : 'PennyWise Cloud';
-    PW.ui.$('authSubmitBtn').textContent = mode === 'signup' ? 'Create Account' : mode === 'forgot' ? 'Send Reset Email' : 'Sign In';
-    PW.ui.$('authForgotBtn').textContent = mode === 'forgot' ? 'Back to Sign In' : 'Forgot password?';
+    PW.ui.$('authTabSignUp').classList.toggle('active', isSignUp);
+    if (PW.ui.$('authTabsRow')) PW.ui.$('authTabsRow').classList.toggle('hidden', isRecovery);
+    if (PW.ui.$('authEmailGroup')) PW.ui.$('authEmailGroup').classList.toggle('hidden', isRecovery);
+    PW.ui.$('authEmailInput').required = !isRecovery;
+
+    PW.ui.$('authPasswordGroup').classList.toggle('hidden', isForgot);
+    PW.ui.$('authPasswordInput').required = !isForgot;
+    PW.ui.$('authPasswordInput').autocomplete = (isSignUp || isRecovery) ? 'new-password' : 'current-password';
+    if (PW.ui.$('authPasswordLabel')) PW.ui.$('authPasswordLabel').textContent = isRecovery ? 'New Password' : 'Password';
+
+    if (PW.ui.$('authConfirmPasswordGroup')) PW.ui.$('authConfirmPasswordGroup').classList.toggle('hidden', !isRecovery);
+    if (PW.ui.$('authConfirmPasswordInput')) PW.ui.$('authConfirmPasswordInput').required = isRecovery;
+
+    PW.ui.$('authTitle').textContent = isRecovery
+      ? 'Set New Password'
+      : isSignUp
+        ? 'Create Your Account'
+        : isForgot
+          ? 'Reset Password'
+          : 'PennyWise Cloud';
+    PW.ui.$('authSubtitle').textContent = isRecovery
+      ? 'Choose a new password (min. 6 characters) for your account'
+      : isForgot
+        ? 'Enter your email and we’ll send a secure password reset link'
+        : 'Sign in with your email to sync phone & laptop in real time';
+    PW.ui.$('authSubmitBtn').textContent = isRecovery
+      ? 'Update Password'
+      : isSignUp
+        ? 'Create Account'
+        : isForgot
+          ? 'Send Reset Email'
+          : 'Sign In';
+    PW.ui.$('authForgotBtn').textContent = isForgot ? 'Back to Sign In' : 'Forgot password?';
+    PW.ui.$('authForgotBtn').classList.toggle('hidden', isRecovery);
+  }
+
+  async function handleResendConfirmation() {
+    const email = PW.ui.$('authEmailInput').value.trim().toLowerCase();
+    PW.ui.$('authError').textContent = '';
+    PW.ui.$('authSuccess').classList.add('hidden');
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      PW.ui.$('authError').textContent = 'Enter your valid email address first.';
+      return;
+    }
+    const btn = PW.ui.$('authResendBtn');
+    if (btn) btn.disabled = true;
+    try {
+      const { error } = await SYNC.resendConfirmationEmail(email);
+      if (error) throw error;
+      PW.ui.$('authSuccess').textContent = `Confirmation email re-sent to ${email}. Check your inbox and spam folder.`;
+      PW.ui.$('authSuccess').classList.remove('hidden');
+      if (btn) btn.classList.add('hidden');
+    } catch (err) {
+      PW.ui.$('authError').textContent = SYNC.formatAuthError ? SYNC.formatAuthError(err) : (err.message || 'Could not resend email.');
+    } finally {
+      if (btn) btn.disabled = false;
+    }
   }
 
   async function handleAuthSubmit(e) {
     e.preventDefault();
-    const email = PW.ui.$('authEmailInput').value.trim();
+    const mode = PW.state.ui.authMode;
+    const email = PW.ui.$('authEmailInput').value.trim().toLowerCase();
     const password = PW.ui.$('authPasswordInput').value;
+    const confirmPassword = PW.ui.$('authConfirmPasswordInput') ? PW.ui.$('authConfirmPasswordInput').value : '';
     PW.ui.$('authError').textContent = '';
     PW.ui.$('authSuccess').classList.add('hidden');
+    if (PW.ui.$('authResendBtn')) PW.ui.$('authResendBtn').classList.add('hidden');
 
-    if (!email) { PW.ui.$('authError').textContent = 'Please enter your email address.'; return; }
-    if (PW.state.ui.authMode !== 'forgot' && password.length < 6) { PW.ui.$('authError').textContent = 'Password must be at least 6 characters.'; return; }
+    if (mode !== 'recovery') {
+      if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        PW.ui.$('authError').textContent = 'Please enter a valid email address.';
+        return;
+      }
+    }
+    if (mode !== 'forgot' && password.length < 6) {
+      PW.ui.$('authError').textContent = 'Password must be at least 6 characters.';
+      return;
+    }
+    if (mode === 'recovery' && password !== confirmPassword) {
+      PW.ui.$('authError').textContent = 'Passwords do not match.';
+      return;
+    }
     if (!SYNC || !SYNC.isConfigured()) {
       PW.ui.$('authError').textContent = 'Cloud authentication is currently unavailable. Please try again later.';
       return;
@@ -875,22 +959,40 @@
 
     PW.ui.$('authSubmitBtn').disabled = true;
     try {
-      if (PW.state.ui.authMode === 'forgot') {
+      if (mode === 'recovery') {
+        const { error } = await SYNC.updatePassword(password);
+        if (error) throw error;
+        closeAuthOverlay();
+        PW.ui.showToast('Password updated successfully!', 'success');
+        if (SYNC.getCurrentUser()) {
+          await PW.state.activateUserContext(SYNC.getCurrentUser(), { showFeedback: true });
+        }
+      } else if (mode === 'forgot') {
         const { error } = await SYNC.sendPasswordReset(email);
         if (error) throw error;
-        PW.ui.$('authSuccess').textContent = 'Password reset link sent! Check your email inbox.';
+        PW.ui.$('authSuccess').textContent = `Password reset link sent to ${email}! Check your inbox and spam folder.`;
         PW.ui.$('authSuccess').classList.remove('hidden');
-      } else if (PW.state.ui.authMode === 'signup') {
+      } else if (mode === 'signup') {
         const { data: res, error } = await SYNC.signUp(email, password);
         if (error) throw error;
+        // Supabase returns empty identities when email is already registered & confirmation is ON
+        if (res && res.user && Array.isArray(res.user.identities) && res.user.identities.length === 0) {
+          PW.ui.$('authError').textContent = 'An account with this email already exists. Switch to "Sign In" or tap "Forgot password?".';
+          return;
+        }
         if (res && res.session && res.user) {
           closeAuthOverlay();
+          // activateUserContext is idempotent against onAuthStateChange SIGNED_IN
           await PW.state.activateUserContext(res.user, { showFeedback: true });
           PW.ui.showToast('Account created & isolated workspace ready!', 'success');
         } else {
-          PW.ui.$('authSuccess').textContent = 'Account created! Check your email to confirm, then Sign In.';
+          PW.ui.$('authSuccess').textContent = `Account created! Check ${email} (and spam) for the confirmation link, then Sign In.`;
           PW.ui.$('authSuccess').classList.remove('hidden');
+          if (PW.ui.$('authResendBtn')) PW.ui.$('authResendBtn').classList.remove('hidden');
           setAuthMode('signin');
+          PW.ui.$('authSuccess').textContent = `Account created! Check ${email} (and spam) for the confirmation link, then Sign In.`;
+          PW.ui.$('authSuccess').classList.remove('hidden');
+          if (PW.ui.$('authResendBtn')) PW.ui.$('authResendBtn').classList.remove('hidden');
         }
       } else {
         const { data: res, error } = await SYNC.signIn(email, password);
@@ -900,7 +1002,11 @@
         PW.ui.showToast(`Signed in as ${res.user.email}.`, 'success');
       }
     } catch (err) {
-      PW.ui.$('authError').textContent = err.message || 'Authentication failed.';
+      const msg = SYNC.formatAuthError ? SYNC.formatAuthError(err) : (err.message || 'Authentication failed.');
+      PW.ui.$('authError').textContent = msg;
+      if (/confirm your email/i.test(msg) && PW.ui.$('authResendBtn')) {
+        PW.ui.$('authResendBtn').classList.remove('hidden');
+      }
     } finally {
       PW.ui.$('authSubmitBtn').disabled = false;
     }
@@ -1037,6 +1143,7 @@
     openAuthOverlay,
     closeAuthOverlay,
     setAuthMode,
+    handleResendConfirmation,
     handleAuthSubmit,
     resetIdleLockTimer,
     showLockScreen,
