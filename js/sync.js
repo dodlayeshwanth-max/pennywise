@@ -685,6 +685,13 @@
           )
         );
       }
+      if (pushOps.length > 0) {
+        const results = await Promise.all(pushOps);
+        const failed = results.find((r) => r && r.error);
+        if (failed) throw failed.error;
+      }
+
+      // Append-only audit log sync (ignoreDuplicates matches RLS without UPDATE policy; non-blocking)
       if (!auditRes.error && mergedAudit.length > 0 && (q.dirty || remoteAudit.length === 0)) {
         const auditPush = mergedAudit.slice(0, 100).map((a) => ({
           id: a.id,
@@ -696,15 +703,16 @@
           details: a.details || null,
           created_at: a.createdAt || nowIso,
         }));
-        pushOps.push(
-          client.from('pw_audit_logs').upsert(auditPush, { onConflict: 'user_id,id' })
-        );
-      }
-
-      if (pushOps.length > 0) {
-        const results = await Promise.all(pushOps);
-        const failed = results.find((r) => r && r.error);
-        if (failed) throw failed.error;
+        try {
+          const auditUpsert = await client
+            .from('pw_audit_logs')
+            .upsert(auditPush, { onConflict: 'user_id,id', ignoreDuplicates: true });
+          if (auditUpsert && auditUpsert.error) {
+            console.warn('PennyWise audit sync warning:', auditUpsert.error.message || auditUpsert.error);
+          }
+        } catch (auditErr) {
+          console.warn('PennyWise audit sync warning:', auditErr && auditErr.message ? auditErr.message : auditErr);
+        }
       }
 
       saveQueue({ dirty: false, deletedLoans: [], deletedPayments: [], deletedReminders: [] }, userId);

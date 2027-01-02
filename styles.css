@@ -258,7 +258,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   font-weight: 800;
   display: grid;
   place-items: center;
-  border: 2px solid #fff;
+  border: 2px solid var(--surface);
 }
 
 /* Content Area */
@@ -311,7 +311,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .backup-banner {
   background: var(--info-bg);
   border: 1px solid var(--info-border);
-  color: #1e40af;
+  color: var(--info);
   border-radius: var(--radius-sm);
   padding: 9px 14px;
   font-size: 0.83rem;
@@ -1356,6 +1356,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 @media (max-width: 480px) {
   .sync-text { display: none; }
   .sync-pill { padding: 0 9px; }
+  .pill { padding: 5px 10px; font-size: 0.77rem; gap: 4px; }
 }
 
 /* --- v5 Additions: Penalties, Reversals, Trash, Audit Log, Borrower Portal --- */
@@ -1459,6 +1460,28 @@ tr.row-reversed td strong { text-decoration: line-through; }
   --neutral-text: #cbd5d0;
   --neutral-border: #2c3e35;
 }
+[data-theme="dark"] .topbar { background: rgba(14, 21, 18, 0.92); }
+[data-theme="dark"] .bottom-nav { background: rgba(14, 21, 18, 0.96); }
+[data-theme="dark"] .notif-dot { border-color: #0e1512; }
+[data-theme="dark"] .kpi-featured { background: linear-gradient(180deg, #141d19 0%, #13251e 100%); }
+[data-theme="dark"] .kpi-card.has-overdue { background: linear-gradient(180deg, #141d19 0%, #261617 100%); }
+[data-theme="dark"] .kpi-card.has-pending { background: linear-gradient(180deg, #141d19 0%, #261f12 100%); }
+[data-theme="dark"] .pill.active { background: var(--primary); border-color: var(--primary); color: #fff; }
+[data-theme="dark"] .pill-danger.active { background: #dc2626; border-color: #dc2626; color: #fff; }
+[data-theme="dark"] .pill-warning.active { background: #d97706; border-color: #d97706; color: #fff; }
+[data-theme="dark"] .alert-strip-btn { background: rgba(255, 255, 255, 0.08); }
+[data-theme="dark"] .alert-strip-btn:hover { background: rgba(255, 255, 255, 0.16); }
+[data-theme="dark"] .btn-secondary:hover { border-color: var(--text-muted); }
+[data-theme="dark"] .btn-danger { background: #dc2626; color: #fff; }
+[data-theme="dark"] .btn-danger:hover { background: #b91c1c; }
+[data-theme="dark"] .toggle-slider { background: #344a40; }
+[data-theme="dark"] .sync-pill.is-syncing .sync-dot { background: #60a5fa; }
+[data-theme="dark"] .type-penalty { background: var(--warning-bg); color: var(--warning); }
+[data-theme="dark"] .type-reversed { background: var(--surface-muted); color: var(--text-muted); }
+[data-theme="dark"] .chart-tooltip,
+[data-theme="dark"] .toast { background: #22332b; border: 1px solid var(--border-strong); }
+[data-theme="dark"] .toast.toast-success { background: #0f6b4d; border-color: var(--primary-border); }
+[data-theme="dark"] .toast.toast-error { background: #b42318; border-color: var(--danger-border); }
 [data-theme="dark"] .btn-google { background: #1c2823; color: #eef5f1; border-color: var(--border-strong); }
 [data-theme="dark"] .btn-google:hover { background: #23332c; }
 [data-theme="dark"] .approval-card.is-overdue { background: rgba(240, 68, 56, 0.08); }

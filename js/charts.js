@@ -39,8 +39,8 @@
         const val = niceMax * ratio;
         const y = pad.top + plotH - ratio * plotH;
         return `
-          <line x1="${pad.left}" y1="${y.toFixed(1)}" x2="${W - pad.right}" y2="${y.toFixed(1)}" stroke="#e6eae4" stroke-dasharray="${ratio === 0 ? '' : '3 3'}" stroke-width="1" />
-          <text x="${pad.left - 8}" y="${(y + 4).toFixed(1)}" text-anchor="end" font-size="10.5" fill="#6b7a72" class="tabular">${esc(ratio === 0 ? '₹0' : fmtCompact(val))}</text>
+          <line x1="${pad.left}" y1="${y.toFixed(1)}" x2="${W - pad.right}" y2="${y.toFixed(1)}" stroke="var(--border)" stroke-dasharray="${ratio === 0 ? '' : '3 3'}" stroke-width="1" />
+          <text x="${pad.left - 8}" y="${(y + 4).toFixed(1)}" text-anchor="end" font-size="10.5" fill="var(--text-muted)" class="tabular">${esc(ratio === 0 ? '₹0' : fmtCompact(val))}</text>
         `;
       })
       .join('');
@@ -74,7 +74,7 @@
         return `
           <g class="chart-group">
             ${rects}
-            <text x="${labelX.toFixed(1)}" y="${H - 12}" text-anchor="middle" font-size="10.5" fill="#5e6d65">${esc(d.label)}</text>
+            <text x="${labelX.toFixed(1)}" y="${H - 12}" text-anchor="middle" font-size="10.5" fill="var(--text-secondary)">${esc(d.label)}</text>
           </g>
         `;
       })
@@ -152,7 +152,7 @@
       <div class="donut-layout">
         <div class="chart-svg-wrap donut-wrap">
           <svg viewBox="0 0 ${size} ${size}" class="donut-svg" role="img" aria-label="${esc(centerLabel)}">
-            <circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="#eef1ec" stroke-width="20" />
+            <circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="var(--surface-muted)" stroke-width="20" />
             ${arcs}
           </svg>
           <div class="donut-center">
