@@ -205,7 +205,29 @@
             </div>
 
             ${Number(s.pendingPenalty) > 0.005 ? `<div class="portal-note" style="background:var(--warning-bg);border-color:var(--warning-border);color:var(--warning);"><strong>Late Penalty Pending:</strong> ${fmtMoney(s.pendingPenalty, cur)}</div>` : ''}
-            ${s.upiId ? `<div class="portal-note"><strong>Lender UPI ID:</strong> ${esc(s.upiId)} ${s.nextDueDate ? `· <strong>Next Due:</strong> ${fmtDate(s.nextDueDate)}` : ''}</div>` : (s.nextDueDate ? `<div class="portal-note"><strong>Next Due Date:</strong> ${fmtDate(s.nextDueDate)}</div>` : '')}
+            ${(() => {
+              const upiValid = s.upiId && /^[a-zA-Z0-9._-]+@[a-zA-Z0-9.-]+$/.test(String(s.upiId).trim());
+              const dueNow = Number(s.pendingInterest) > 0.005 ? Number(s.pendingInterest) + (Number(s.pendingPenalty) || 0) : Number(s.payoffAmount) || 0;
+              if (!upiValid) {
+                return s.nextDueDate ? `<div class="portal-note"><strong>Next Due Date:</strong> ${fmtDate(s.nextDueDate)}</div>` : '';
+              }
+              const pa = encodeURIComponent(String(s.upiId).trim());
+              const pn = encodeURIComponent(String(s.lenderName || 'PennyWise').slice(0, 60));
+              const am = !s.isSettled && dueNow > 0.005 ? `&am=${dueNow.toFixed(2)}` : '';
+              const tn = encodeURIComponent(`Loan payment - ${s.friendName || ''}`.slice(0, 60));
+              const upiUrl = `upi://pay?pa=${pa}&pn=${pn}${am}&cu=INR&tn=${tn}`;
+              const qrUrl = `https://api.qrserver.com/v1/create-qr-code/?size=160x160&data=${encodeURIComponent(upiUrl)}`;
+              return `
+                <div class="portal-note" style="display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;">
+                  <div>
+                    <div><strong>Lender UPI ID:</strong> ${esc(s.upiId)}</div>
+                    ${s.nextDueDate ? `<div style="margin-top:4px;"><strong>Next Due Date:</strong> ${fmtDate(s.nextDueDate)}</div>` : ''}
+                    ${!s.isSettled ? `<div style="margin-top:10px;"><a class="btn btn-primary btn-sm no-print" href="${esc(upiUrl)}">Pay ${dueNow > 0.005 ? fmtMoney(dueNow, cur) + ' ' : ''}via UPI App</a></div>` : ''}
+                  </div>
+                  ${!s.isSettled ? `<img src="${esc(qrUrl)}" alt="Scan to pay via UPI" width="110" height="110" style="border-radius:8px;border:1px solid var(--primary-border);background:#fff;padding:4px;" onerror="this.style.display='none'" />` : ''}
+                </div>
+              `;
+            })()}
 
             <div class="details-section-title" style="margin-top:18px;">Payment History (${payments.length})</div>
             <div class="table-scroll">

@@ -150,6 +150,7 @@
           PW.state.data.loans[idx] = { ...prev, friendName, phone, email, principal, rate, startDate, category, interestMode, schedule, currency, tenureMonths, penaltyType, penaltyValue, graceDays, note, autoRemind, version, updatedAt: now };
           PW.state.logAudit('loan_updated', 'loan', id, `Updated loan for ${friendName} (${PW.ui.modeLabel(interestMode)}, ${rate}%)`);
           PW.state.persistData();
+          PW.state.syncPortalSnapshotForLoan(id);
           PW.ui.closeModal(PW.ui.$('loanModal'));
           PW.app.render();
           PW.ui.showToast(`Updated loan for ${friendName}.`, 'success');
@@ -207,6 +208,8 @@
     PW.ui.$('paymentMethodInput').value = editPayment ? editPayment.method || 'UPI' : PW.state.settings.defaultPaymentMethod;
     PW.ui.$('paymentRefInput').value = editPayment ? editPayment.refId || '' : '';
     PW.ui.$('paymentNoteInput').value = editPayment ? editPayment.note || '' : '';
+    setPaymentProofPreview(editPayment ? (editPayment.proofUrl || '') : '');
+    if (PW.ui.$('paymentProofInput')) PW.ui.$('paymentProofInput').value = '';
     PW.ui.$('alsoSettleInterestCheck').checked = false;
     PW.ui.$('payTypePrincipal').disabled = m.remainingPrincipal <= EPS;
 
@@ -363,9 +366,10 @@
         if (idx !== -1) {
           const prev = PW.state.data.payments[idx];
           const version = (Number(prev.version) || 1) + 1;
-          PW.state.data.payments[idx] = { ...prev, type: PW.state.ui.paymentType, amount: finalAmount, date, method, refId, note, version, updatedAt: now };
+          PW.state.data.payments[idx] = { ...prev, type: PW.state.ui.paymentType, amount: finalAmount, date, method, refId, note, proofUrl: getPaymentProofUrl(), version, updatedAt: now };
           PW.state.logAudit('payment_updated', 'payment', editId, `Edited ${PW.state.ui.paymentType} payment for ${loan.friendName}: ${PW.ui.fmtLoanMoney(prev.amount, loan)} → ${PW.ui.fmtLoanMoney(finalAmount, loan)}`, { before: { type: prev.type, amount: prev.amount, date: prev.date }, after: { type: PW.state.ui.paymentType, amount: finalAmount, date } });
           PW.state.persistData();
+          PW.state.syncPortalSnapshotForLoan(loanId);
           PW.ui.closeModal(PW.ui.$('paymentModal'));
           PW.app.render();
           if (PW.state.ui.detailsLoanId === loanId && !PW.ui.$('detailsModal').classList.contains('hidden')) renderDetailsModal(loanId);
@@ -375,7 +379,7 @@
       }
 
       const newPayId = C.uid('pay');
-      PW.state.data.payments.push({ id: newPayId, loanId, type: PW.state.ui.paymentType, amount: finalAmount, date, method, refId, note, reversed: false, version: 1, createdAt: now, updatedAt: now });
+      PW.state.data.payments.push({ id: newPayId, loanId, type: PW.state.ui.paymentType, amount: finalAmount, date, method, refId, note, proofUrl: getPaymentProofUrl(), reversed: false, version: 1, createdAt: now, updatedAt: now });
       PW.state.logAudit('payment_recorded', 'payment', newPayId, `Recorded ${PW.ui.fmtLoanMoney(finalAmount, loan)} ${PW.state.ui.paymentType} payment for ${loan.friendName}`);
 
       const settleInt = PW.state.ui.paymentType === 'principal' && PW.ui.$('alsoSettleInterestCheck').checked && m.pendingInterest > EPS;
@@ -399,6 +403,7 @@
       }
 
       PW.state.persistData();
+      PW.state.syncPortalSnapshotForLoan(loanId);
       PW.ui.closeModal(PW.ui.$('paymentModal'));
       PW.app.render();
       if (PW.state.ui.detailsLoanId === loanId && !PW.ui.$('detailsModal').classList.contains('hidden')) renderDetailsModal(loanId);
@@ -563,6 +568,56 @@
     PW.ui.$('remWhatsAppLink').href = normPhone ? `https://wa.me/${normPhone}?text=${msg}` : `https://wa.me/?text=${msg}`;
     PW.ui.$('remSmsLink').href = normPhone ? `sms:${normPhone}?body=${msg}` : `sms:?body=${msg}`;
     PW.ui.$('remEmailLink').href = C.buildEmailLink(loan ? loan.email : '', m ? C.buildReminderEmailSubject(m) : 'Payment Reminder', rawMsg);
+    const upiBtn = PW.ui.$('remUpiLink');
+    if (upiBtn) {
+      const dueAmt = m ? (m.pendingInterest > EPS ? C.addMoney(m.pendingInterest, m.pendingPenalty || 0) : m.monthlyInterest) : 0;
+      const upiUrl = C.buildUpiLink(PW.state.settings.upiId, PW.state.settings.lenderName || 'PennyWise', dueAmt, loan ? `Payment - ${loan.friendName}` : 'Loan payment');
+      if (upiUrl) {
+        upiBtn.href = upiUrl;
+        upiBtn.classList.remove('hidden');
+      } else {
+        upiBtn.classList.add('hidden');
+      }
+    }
+  }
+
+  let currentProofUrl = '';
+
+  function getPaymentProofUrl() {
+    return C.sanitizeProofUrl(currentProofUrl);
+  }
+
+  function setPaymentProofPreview(url) {
+    currentProofUrl = C.sanitizeProofUrl(url);
+    const wrap = PW.ui.$('paymentProofPreviewWrap');
+    const img = PW.ui.$('paymentProofPreviewImg');
+    const hint = PW.ui.$('paymentProofHint');
+    const remBtn = PW.ui.$('removePaymentProofBtn');
+    if (currentProofUrl) {
+      if (img) img.src = currentProofUrl;
+      if (wrap) wrap.classList.remove('hidden');
+      if (remBtn) remBtn.classList.remove('hidden');
+      if (hint) hint.textContent = 'Screenshot attached (saved with payment)';
+    } else {
+      if (img) img.removeAttribute('src');
+      if (wrap) wrap.classList.add('hidden');
+      if (remBtn) remBtn.classList.add('hidden');
+      if (hint) hint.textContent = 'No screenshot attached (auto-compressed)';
+    }
+  }
+
+  async function handlePaymentProofFile(file) {
+    if (!file) return;
+    const hint = PW.ui.$('paymentProofHint');
+    if (hint) hint.textContent = 'Compressing screenshot…';
+    try {
+      const compressed = await C.compressImageDataUrl(file, 900, 0.72);
+      setPaymentProofPreview(compressed);
+      PW.ui.showToast('Screenshot attached!', 'success');
+    } catch (err) {
+      setPaymentProofPreview('');
+      PW.ui.showToast(err.message || 'Could not attach image.', 'error');
+    }
   }
 
   // Receipt Modal
@@ -588,6 +643,7 @@
         <div class="receipt-row"><span>Remaining Principal</span><strong class="tabular">${C.formatINR(m.remainingPrincipal)}</strong></div>
         <div class="receipt-row"><span>Pending Interest</span><strong class="tabular">${C.formatINR(m.pendingInterest)}</strong></div>
         <div class="receipt-row"><span>Receipt ID</span><strong class="tabular" style="font-size:0.74rem;">${C.escapeHtml(payment.id)}</strong></div>
+        ${C.sanitizeProofUrl(payment.proofUrl) ? `<div style="margin-top:10px;padding-top:10px;border-top:1px dashed var(--border-strong);"><div class="text-muted" style="font-size:0.72rem;font-weight:700;margin-bottom:6px;">ATTACHED PROOF</div><img src="${C.escapeHtml(C.sanitizeProofUrl(payment.proofUrl))}" class="proof-preview-img" alt="Payment proof screenshot" /></div>` : ''}
       </div>
     `;
 
@@ -620,6 +676,7 @@
         PW.state.data.payments[idx] = { ...prev, reversed: true, reversedAt: now, reversalReason: 'Reversed by lender', version: (Number(prev.version) || 1) + 1, updatedAt: now };
         PW.state.logAudit('payment_reversed', 'payment', paymentId, `Reversed ${PW.ui.fmtLoanMoney(prev.amount, loan)} ${prev.type} payment for ${name}`);
         PW.state.persistData();
+        PW.state.syncPortalSnapshotForLoan(prev.loanId);
         PW.app.render();
         if (PW.state.ui.detailsLoanId && !PW.ui.$('detailsModal').classList.contains('hidden')) renderDetailsModal(PW.state.ui.detailsLoanId);
         PW.ui.showToast('Payment reversed & balances recalculated.', 'success');
@@ -642,6 +699,7 @@
         PW.state.data.payments = PW.state.data.payments.filter((x) => x.id !== paymentId);
         PW.state.logAudit('payment_trashed', 'payment', paymentId, `Moved ${PW.ui.fmtLoanMoney(p.amount, loan)} ${p.type} payment (${name}) to Recycle Bin`);
         PW.state.persistData({ type: 'payment', id: paymentId });
+        PW.state.syncPortalSnapshotForLoan(p.loanId);
         PW.app.render();
         if (PW.state.ui.detailsLoanId && !PW.ui.$('detailsModal').classList.contains('hidden')) renderDetailsModal(PW.state.ui.detailsLoanId);
         PW.ui.showToast('Payment moved to Recycle Bin.');
@@ -1153,6 +1211,8 @@
     updateReminderMessage,
     syncReminderLinks,
     openReceiptModal,
+    setPaymentProofPreview,
+    handlePaymentProofFile,
     reversePayment,
     deletePayment,
     deleteLoan,

@@ -1,0 +1,23 @@
+name: PennyWise CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Syntax check all JS files
+        run: |
+          for f in js/*.js sw.js; do
+            node --check "$f"
+          done
+      - name: Run automated unit tests
+        run: node tests/pennywise.test.js

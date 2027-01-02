@@ -112,6 +112,7 @@
     browserNotifications: false,
     dailyReminderTime: '09:00',
     loansLayout: 'cards', // 'cards' | 'table'
+    theme: 'light', // 'light' | 'dark' | 'system'
     requireApproval: true,
     lastBackupAt: null,
     dismissedAlerts: {}, // { [alertKey]: 'YYYY-MM-DD' }
@@ -486,6 +487,7 @@
       return null;
     }
     const method = PAYMENT_METHODS.includes(raw.method) ? raw.method : 'UPI';
+    const proofUrl = sanitizeProofUrl(raw.proofUrl);
     return {
       id: String(raw.id || uid('pay')),
       loanId,
@@ -495,6 +497,7 @@
       method,
       refId: String(raw.refId || '').trim().slice(0, 60),
       note: String(raw.note || '').trim().slice(0, 200),
+      proofUrl,
       reversed: Boolean(raw.reversed),
       reversedAt: raw.reversedAt || null,
       reversalReason: String(raw.reversalReason || '').slice(0, 140),
@@ -502,6 +505,69 @@
       createdAt: raw.createdAt || new Date().toISOString(),
       updatedAt: raw.updatedAt || raw.createdAt || new Date().toISOString(),
     };
+  }
+
+  function sanitizeProofUrl(raw) {
+    if (!raw || typeof raw !== 'string') return '';
+    const trimmed = raw.trim();
+    if (/^data:image\/(png|jpe?g|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(trimmed) && trimmed.length <= 450000) {
+      return trimmed;
+    }
+    if (/^https:\/\/[^\s"'<>]+$/i.test(trimmed) && trimmed.length <= 500) {
+      return trimmed;
+    }
+    return '';
+  }
+
+  function buildUpiLink(upiId, payeeName, amount, note) {
+    const pa = String(upiId || '').trim();
+    if (!pa || !/^[a-zA-Z0-9._-]+@[a-zA-Z0-9.-]+$/.test(pa)) return '';
+    const params = [`pa=${encodeURIComponent(pa)}`];
+    const pn = String(payeeName || '').trim().slice(0, 60);
+    if (pn) params.push(`pn=${encodeURIComponent(pn)}`);
+    const am = round2(Number(amount) || 0);
+    if (am > 0) params.push(`am=${am.toFixed(2)}`);
+    params.push('cu=INR');
+    const tn = String(note || '').trim().slice(0, 80);
+    if (tn) params.push(`tn=${encodeURIComponent(tn)}`);
+    return `upi://pay?${params.join('&')}`;
+  }
+
+  function compressImageDataUrl(file, maxWidth, quality) {
+    return new Promise((resolve, reject) => {
+      if (!file || !/^image\/(png|jpe?g|webp|gif)$/i.test(file.type || '')) {
+        reject(new Error('Please choose a PNG, JPG, WebP, or GIF image.'));
+        return;
+      }
+      if (file.size > 8 * 1024 * 1024) {
+        reject(new Error('Image must be under 8 MB.'));
+        return;
+      }
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error('Could not read image file.'));
+      reader.onload = () => {
+        const img = new Image();
+        img.onerror = () => reject(new Error('Invalid image file.'));
+        img.onload = () => {
+          const targetW = Math.min(maxWidth || 900, img.width || 900);
+          const scale = img.width > 0 ? targetW / img.width : 1;
+          const targetH = Math.max(1, Math.round((img.height || targetW) * scale));
+          const canvas = document.createElement('canvas');
+          canvas.width = targetW;
+          canvas.height = targetH;
+          const ctx = canvas.getContext('2d');
+          ctx.drawImage(img, 0, 0, targetW, targetH);
+          const dataUrl = canvas.toDataURL('image/jpeg', quality || 0.72);
+          if (dataUrl.length > 450000) {
+            resolve(canvas.toDataURL('image/jpeg', 0.52));
+          } else {
+            resolve(dataUrl);
+          }
+        };
+        img.src = String(reader.result);
+      };
+      reader.readAsDataURL(file);
+    });
   }
 
   function normalizeAuditEntry(raw) {
@@ -561,6 +627,7 @@
       browserNotifications: Boolean(src.browserNotifications),
       dailyReminderTime: /^\d{2}:\d{2}$/.test(String(src.dailyReminderTime || '')) ? String(src.dailyReminderTime) : '09:00',
       loansLayout: src.loansLayout === 'table' ? 'table' : 'cards',
+      theme: ['light', 'dark', 'system'].includes(src.theme) ? src.theme : 'light',
       lastBackupAt: src.lastBackupAt || null,
       dismissedAlerts: src.dismissedAlerts && typeof src.dismissedAlerts === 'object' ? { ...src.dismissedAlerts } : {},
       security: {
@@ -1769,6 +1836,9 @@
     getInitials,
     getAvatarPalette,
     normalizePhoneForLink,
+    sanitizeProofUrl,
+    buildUpiLink,
+    compressImageDataUrl,
     normalizeLoan,
     normalizePayment,
     normalizeReminder,

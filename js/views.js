@@ -463,7 +463,7 @@
             <td><strong>${C.escapeHtml(name)}</strong></td>
             <td><span class="type-pill ${pillCls}">${pillLbl}</span></td>
             <td><span class="tag-pill">${C.escapeHtml(p.method || 'UPI')}</span></td>
-            <td class="text-muted">${C.escapeHtml(refNote)}</td>
+            <td class="text-muted">${C.escapeHtml(refNote)}${p.proofUrl ? '<span class="proof-badge">Proof</span>' : ''}</td>
             <td class="text-right tabular ${isInt && !p.reversed ? 'text-emerald' : ''}"><strong>${PW.ui.fmtLoanMoney(p.amount, loan)}</strong></td>
             <td class="text-right">
               <div class="row-actions">
@@ -491,7 +491,7 @@
             <div class="ml-left">
               <div class="ml-title">
                 <span>${C.escapeHtml(name)}</span>
-                <span class="type-pill ${pillCls}">${pillLbl}</span>
+                <span class="type-pill ${pillCls}">${pillLbl}</span>${p.proofUrl ? '<span class="proof-badge">Proof</span>' : ''}
               </div>
               <div class="ml-sub">${C.formatDisplayDate(p.date)} · ${C.escapeHtml(p.method || 'UPI')}${p.note ? ` · ${C.escapeHtml(p.note)}` : ''}</div>
             </div>

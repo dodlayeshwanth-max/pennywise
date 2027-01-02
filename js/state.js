@@ -183,8 +183,8 @@
 
     if (res.ok && res.data) {
       ensureV5Containers();
-      const prevTrash = PW.state.data.trash;
-      let nextAudit = PW.state.data.auditLog;
+      const prevTrash = res.data.trash || PW.state.data.trash;
+      let nextAudit = Array.isArray(res.data.auditLog) ? res.data.auditLog : PW.state.data.auditLog;
       if (Array.isArray(res.conflicts) && res.conflicts.length > 0) {
         res.conflicts.forEach((cf) => {
           nextAudit = C.appendAudit(
@@ -256,6 +256,28 @@
     return PW.state.data.loans.map((loan) => C.computeLoanMetrics(loan, PW.state.data.payments, today, PW.state.settings.dueSoonDays));
   }
 
+  function applyTheme(theme) {
+    const mode = ['light', 'dark', 'system'].includes(theme) ? theme : 'light';
+    const resolved = mode === 'system'
+      ? (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
+      : mode;
+    document.documentElement.setAttribute('data-theme', resolved);
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute('content', resolved === 'dark' ? '#0e1512' : '#0f6b4d');
+  }
+
+  function syncPortalSnapshotForLoan(loanId) {
+    if (!loanId || !SYNC || !SYNC.getCurrentUser() || !PW.modals || !PW.modals.buildBorrowerSnapshot) return;
+    const loan = PW.state.data.loans.find((l) => l.id === loanId);
+    if (!loan) return;
+    try {
+      const snap = PW.modals.buildBorrowerSnapshot(loan);
+      SYNC.refreshPortalSnapshots(loanId, snap).catch(() => {});
+    } catch {
+      // non-blocking best-effort refresh
+    }
+  }
+
   PW.state = Object.assign(PW.state || {}, {
     ensureV5Containers,
     logAudit,
@@ -269,5 +291,7 @@
     runCloudSync,
     updateSyncPillUI,
     getMetricsList,
+    applyTheme,
+    syncPortalSnapshotForLoan,
   });
 })();

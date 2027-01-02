@@ -255,8 +255,25 @@ test('Task 5: PIN lockout exponential backoff & timingSafeEqual', () => {
   assert.ok(/already exists/i.test(SYNC.formatAuthError({ message: 'User already registered' })));
   assert.ok(/not enabled in Supabase/i.test(SYNC.formatAuthError({ message: 'Unsupported provider: provider is not enabled' })));
   assert.strictEqual(typeof SYNC.signInWithGoogle, 'function');
+  assert.strictEqual(typeof SYNC.refreshPortalSnapshots, 'function');
   passed++;
   console.log('PASS: Auth helpers normalize email, build clean redirect URL, and map Supabase errors');
+
+  // --- 8. v6 Features: UPI Link, Proof URL Sanitization, Theme Normalization ---
+  const upi = C.buildUpiLink('yash@okaxis', 'PennyWise', 500, 'Loan interest');
+  assert.ok(upi.startsWith('upi://pay?pa=yash%40okaxis'));
+  assert.ok(upi.includes('am=500.00'));
+  assert.strictEqual(C.buildUpiLink('not-a-upi', 'Test', 100, ''), '');
+
+  assert.strictEqual(C.sanitizeProofUrl('javascript:alert(1)'), '');
+  assert.strictEqual(C.sanitizeProofUrl('data:image/svg+xml;base64,PHN2Zz4='), '');
+  assert.ok(C.sanitizeProofUrl('data:image/jpeg;base64,/9j/4AAQ') === 'data:image/jpeg;base64,/9j/4AAQ');
+  assert.strictEqual(C.sanitizeProofUrl('https://example.com/receipt.jpg'), 'https://example.com/receipt.jpg');
+
+  assert.strictEqual(C.normalizeSettings({ theme: 'dark' }).theme, 'dark');
+  assert.strictEqual(C.normalizeSettings({ theme: 'invalid' }).theme, 'light');
+  passed++;
+  console.log('PASS: v6 UPI links, proof screenshot sanitization, and theme normalization');
 
   console.log(`\nALL ${passed} PENNYWISE TESTS PASSED!`);
 })().catch((err) => {

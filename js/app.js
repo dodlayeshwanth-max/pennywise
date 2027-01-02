@@ -38,6 +38,12 @@
     const approvals = C.getPendingApprovals(allMetrics, PW.state.data.reminders, todayISO);
     const unreadNotifs = notifs.filter((n) => !n.read).length;
 
+    // Theme toggle icons sync
+    PW.state.applyTheme(PW.state.settings.theme);
+    const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
+    if (PW.ui.$('themeIconMoon')) PW.ui.$('themeIconMoon').classList.toggle('hidden', isDark);
+    if (PW.ui.$('themeIconSun')) PW.ui.$('themeIconSun').classList.toggle('hidden', !isDark);
+
     // Header & Nav state
     PW.ui.$('pageTitle').textContent = PW.state.VIEW_TITLES[PW.state.ui.activeView] || 'Dashboard';
     PW.ui.$('todayLabel').textContent = C.formatTodayWeekday();
@@ -205,6 +211,7 @@
           PW.state.data.trash.payments = PW.state.data.trash.payments.filter((p) => p.id !== tid);
           PW.state.logAudit('payment_restored', 'payment', tid, `Restored ${C.formatINR(item.amount)} payment from Recycle Bin`);
           PW.state.persistData();
+          PW.state.syncPortalSnapshotForLoan(cleanPay.loanId);
           PW.modals.renderTrashModal();
           render();
           PW.ui.showToast('Payment restored!', 'success');
@@ -441,6 +448,13 @@
     });
 
     // Topbar & Sidebar
+    if (PW.ui.$('themeToggleBtn')) PW.ui.$('themeToggleBtn').addEventListener('click', () => {
+      const cur = document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
+      PW.state.settings.theme = cur === 'dark' ? 'light' : 'dark';
+      PW.state.applyTheme(PW.state.settings.theme);
+      PW.state.persistSettings();
+      render();
+    });
     PW.ui.$('newLoanBtn').addEventListener('click', () => PW.modals.openLoanModal(null));
     PW.ui.$('notifBtn').addEventListener('click', () => { PW.views.renderNotificationsDrawer(); PW.ui.openModal(PW.ui.$('notifDrawer')); });
     PW.ui.$('markAllReadBtn').addEventListener('click', () => {
@@ -529,6 +543,11 @@
     if (PW.ui.$('payTypePenalty')) PW.ui.$('payTypePenalty').addEventListener('click', () => PW.modals.setPaymentType('penalty', null, !PW.ui.$('paymentEditIdInput').value));
     PW.ui.$('paymentAmountInput').addEventListener('input', PW.modals.updatePaymentEffect);
     PW.ui.$('alsoSettleInterestCheck').addEventListener('change', PW.modals.updatePaymentEffect);
+    if (PW.ui.$('paymentProofInput')) PW.ui.$('paymentProofInput').addEventListener('change', (e) => PW.modals.handlePaymentProofFile(e.target.files?.[0]));
+    if (PW.ui.$('removePaymentProofBtn')) PW.ui.$('removePaymentProofBtn').addEventListener('click', () => {
+      PW.modals.setPaymentProofPreview('');
+      if (PW.ui.$('paymentProofInput')) PW.ui.$('paymentProofInput').value = '';
+    });
     PW.ui.$('paymentForm').addEventListener('submit', PW.modals.handlePaymentSubmit);
 
     // Trash, Audit & Borrower Portal modal buttons
@@ -763,7 +782,15 @@
         message: `Restore the snapshot saved on ${C.formatDisplayDate(snap.savedAt.slice(0, 10))} (${snap.loans.length} loans, ${snap.payments.length} payments)?`,
         label: 'Restore Snapshot',
         onConfirm: () => {
-          PW.state.data = { loans: snap.loans, payments: snap.payments, reminders: snap.reminders || [] };
+          PW.state.ensureV5Containers();
+          const prevAudit = PW.state.data.auditLog;
+          PW.state.data = {
+            loans: snap.loans,
+            payments: snap.payments,
+            reminders: snap.reminders || [],
+            trash: snap.trash || { loans: [], payments: [] },
+            auditLog: C.appendAudit(prevAudit, 'import_undone', 'system', '', `Restored pre-import snapshot (${snap.loans.length} loans, ${snap.payments.length} payments)`),
+          };
           PW.state.persistData();
           C.clearPreImportSnapshot();
           render();
@@ -784,7 +811,13 @@
           oldLoans.forEach((id) => { if (SYNC) SYNC.markDirty({ type: 'loan', id }); });
           oldPays.forEach((id) => { if (SYNC) SYNC.markDirty({ type: 'payment', id }); });
           oldRems.forEach((id) => { if (SYNC) SYNC.markDirty({ type: 'reminder', id }); });
-          PW.state.data = { loans: [], payments: [], reminders: [] };
+          PW.state.data = {
+            loans: [],
+            payments: [],
+            reminders: [],
+            trash: { loans: [], payments: [] },
+            auditLog: C.appendAudit([], 'all_data_cleared', 'system', '', `Cleared all data (${oldLoans.length} loans, ${oldPays.length} payments)`),
+          };
           PW.state.persistData();
           render();
           PW.ui.showToast('All data cleared.');

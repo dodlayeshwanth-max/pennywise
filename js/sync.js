@@ -491,10 +491,48 @@
     return { ok: !error, error: error ? error.message : null };
   }
 
-  function sanitizeSettingsForCloud(settings) {
+  async function refreshPortalSnapshots(loanId, snapshot) {
+    if (!client || !currentUser || !loanId || !snapshot) return { ok: false };
+    try {
+      const { error } = await client
+        .from('pw_portal_links')
+        .update({ snapshot })
+        .eq('user_id', currentUser.id)
+        .eq('loan_id', loanId)
+        .eq('revoked', false);
+      return { ok: !error, error: error ? error.message : null };
+    } catch (err) {
+      return { ok: false, error: err && err.message ? err.message : String(err) };
+    }
+  }
+
+  function compactTrashForCloud(trash) {
+    const src = trash && typeof trash === 'object' ? trash : {};
+    const loans = (Array.isArray(src.loans) ? src.loans : []).slice(0, 40).map((l) => ({
+      ...l,
+      deletedPayments: (Array.isArray(l.deletedPayments) ? l.deletedPayments : []).slice(0, 40).map((p) => ({ ...p, proofUrl: '' })),
+    }));
+    const payments = (Array.isArray(src.payments) ? src.payments : []).slice(0, 50).map((p) => ({ ...p, proofUrl: '' }));
+    return { loans, payments };
+  }
+
+  function mergeTrashById(localTrash, remoteTrash) {
+    const lt = localTrash && typeof localTrash === 'object' ? localTrash : { loans: [], payments: [] };
+    const rt = remoteTrash && typeof remoteTrash === 'object' ? remoteTrash : { loans: [], payments: [] };
+    const mergeArr = (a, b) => {
+      const map = new Map();
+      (Array.isArray(b) ? b : []).forEach((x) => { if (x && x.id) map.set(x.id, x); });
+      (Array.isArray(a) ? a : []).forEach((x) => { if (x && x.id) map.set(x.id, x); });
+      return Array.from(map.values()).slice(0, 50);
+    };
+    return { loans: mergeArr(lt.loans, rt.loans), payments: mergeArr(lt.payments, rt.payments) };
+  }
+
+  function sanitizeSettingsForCloud(settings, trash) {
     if (!settings || typeof settings !== 'object') return {};
     const copy = { ...settings };
     delete copy.security; // Never store device PIN hash/salt in cloud
+    if (trash) copy._trash = compactTrashForCloud(trash);
     return copy;
   }
 
@@ -539,17 +577,19 @@
       }
 
       // 2. Pull remote snapshots strictly owned by userId (double-enforced by Postgres RLS)
-      const [loansRes, paymentsRes, remindersRes, settingsRes] = await Promise.all([
+      const [loansRes, paymentsRes, remindersRes, settingsRes, auditRes] = await Promise.all([
         client.from('pw_loans').select('id,data,updated_at,deleted').eq('user_id', userId),
         client.from('pw_payments').select('id,loan_id,data,updated_at,deleted').eq('user_id', userId),
         client.from('pw_reminders').select('id,loan_id,data,updated_at,deleted').eq('user_id', userId),
         client.from('pw_settings').select('data,updated_at').eq('user_id', userId).maybeSingle(),
+        client.from('pw_audit_logs').select('id,action,entity_type,entity_id,summary,details,created_at').eq('user_id', userId).order('created_at', { ascending: false }).limit(200),
       ]);
 
       if (loansRes.error) throw loansRes.error;
       if (paymentsRes.error) throw paymentsRes.error;
       if (remindersRes.error) throw remindersRes.error;
       if (settingsRes.error) throw settingsRes.error;
+      // auditRes may fail gracefully if v5_upgrade.sql wasn't run on an older project
 
       // Abort applying if the signed-in user changed while requests were in flight
       if (!currentUser || currentUser.id !== userId) {
@@ -560,15 +600,36 @@
       const safeLocalLoans = Array.isArray(localData && localData.loans) ? localData.loans : [];
       const safeLocalPayments = Array.isArray(localData && localData.payments) ? localData.payments : [];
       const safeLocalReminders = Array.isArray(localData && localData.reminders) ? localData.reminders : [];
+      const safeLocalAudit = Array.isArray(localData && localData.auditLog) ? localData.auditLog : [];
+      const safeLocalTrash = localData && localData.trash ? localData.trash : { loans: [], payments: [] };
 
       const mergedLoans = mergeRecordsById(safeLocalLoans, loansRes.data, q.deletedLoans);
       const mergedPayments = mergeRecordsById(safeLocalPayments, paymentsRes.data, q.deletedPayments);
       const mergedReminders = mergeRecordsById(safeLocalReminders, remindersRes.data, q.deletedReminders);
 
+      const remoteAudit = (!auditRes.error && Array.isArray(auditRes.data))
+        ? auditRes.data.map((r) => ({ id: r.id, action: r.action, entityType: r.entity_type, entityId: r.entity_id, summary: r.summary, details: r.details, createdAt: r.created_at }))
+        : [];
+      const auditMap = new Map();
+      remoteAudit.forEach((a) => { if (a && a.id) auditMap.set(a.id, a); });
+      safeLocalAudit.forEach((a) => { if (a && a.id) auditMap.set(a.id, a); });
+      const mergedAudit = Array.from(auditMap.values())
+        .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')))
+        .slice(0, 250);
+
       let mergedSettings = { ...localSettings };
-      if (settingsRes.data && settingsRes.data.data && !q.dirty) {
-        mergedSettings = { ...localSettings, ...settingsRes.data.data, security: localSettings.security };
+      let remoteTrash = null;
+      if (settingsRes.data && settingsRes.data.data) {
+        const remoteCfg = { ...settingsRes.data.data };
+        if (remoteCfg._trash) {
+          remoteTrash = remoteCfg._trash;
+          delete remoteCfg._trash;
+        }
+        if (!q.dirty) {
+          mergedSettings = { ...localSettings, ...remoteCfg, security: localSettings.security };
+        }
       }
+      const mergedTrash = mergeTrashById(safeLocalTrash, remoteTrash);
 
       // 4. Push back to Supabase ONLY when this user has dirty changes or initial data to upload
       const pushOps = [];
@@ -619,9 +680,24 @@
       if (q.dirty || !settingsRes.data) {
         pushOps.push(
           client.from('pw_settings').upsert(
-            { user_id: userId, data: sanitizeSettingsForCloud(mergedSettings), updated_at: nowIso },
+            { user_id: userId, data: sanitizeSettingsForCloud(mergedSettings, mergedTrash), updated_at: nowIso },
             { onConflict: 'user_id' }
           )
+        );
+      }
+      if (!auditRes.error && mergedAudit.length > 0 && (q.dirty || remoteAudit.length === 0)) {
+        const auditPush = mergedAudit.slice(0, 100).map((a) => ({
+          id: a.id,
+          user_id: userId,
+          action: a.action,
+          entity_type: a.entityType || 'system',
+          entity_id: a.entityId || '',
+          summary: a.summary || '',
+          details: a.details || null,
+          created_at: a.createdAt || nowIso,
+        }));
+        pushOps.push(
+          client.from('pw_audit_logs').upsert(auditPush, { onConflict: 'user_id,id' })
         );
       }
 
@@ -638,7 +714,7 @@
       return {
         ok: true,
         userId,
-        data: { loans: mergedLoans, payments: mergedPayments, reminders: mergedReminders },
+        data: { loans: mergedLoans, payments: mergedPayments, reminders: mergedReminders, trash: mergedTrash, auditLog: mergedAudit },
         conflicts: [
           ...(mergedLoans._conflicts || []).map((c) => ({ ...c, entityType: 'loan' })),
           ...(mergedPayments._conflicts || []).map((c) => ({ ...c, entityType: 'payment' })),
@@ -681,6 +757,7 @@
     createPortalLink,
     listPortalLinks,
     revokePortalLink,
+    refreshPortalSnapshots,
     savePushSubscription,
   };
 })(window);

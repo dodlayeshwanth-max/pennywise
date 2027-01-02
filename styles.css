@@ -1417,3 +1417,97 @@ tr.row-reversed td strong { text-decoration: line-through; }
 .audit-badge.is-create, .audit-badge.is-restore { background: var(--success-bg); color: var(--success); }
 .audit-badge.is-delete, .audit-badge.is-reverse { background: var(--danger-bg); color: var(--danger); }
 .audit-badge.is-conflict { background: var(--warning-bg); color: var(--warning); }
+
+/* --- v6 Additions: Dark Mode, Optional Payment Proof, UPI Pay Bar --- */
+[data-theme="dark"] {
+  --bg: #0c1210;
+  --surface: #141d19;
+  --surface-subtle: #19241f;
+  --surface-muted: #213029;
+  --border: #26362f;
+  --border-strong: #344a40;
+
+  --text: #e8f1ec;
+  --text-secondary: #b1c2b9;
+  --text-muted: #84998e;
+
+  --primary: #1ba476;
+  --primary-hover: #158d64;
+  --primary-light: #2bc08e;
+  --primary-soft: rgba(27, 164, 118, 0.14);
+  --primary-border: rgba(27, 164, 118, 0.35);
+  --primary-ring: rgba(27, 164, 118, 0.32);
+
+  --danger: #f97066;
+  --danger-bg: rgba(240, 68, 56, 0.14);
+  --danger-border: rgba(240, 68, 56, 0.32);
+  --danger-hover: #fda29b;
+
+  --warning: #fdb022;
+  --warning-bg: rgba(247, 144, 9, 0.14);
+  --warning-border: rgba(247, 144, 9, 0.32);
+
+  --info: #60a5fa;
+  --info-bg: rgba(59, 130, 246, 0.14);
+  --info-border: rgba(59, 130, 246, 0.32);
+
+  --success: #32d583;
+  --success-bg: rgba(18, 183, 106, 0.14);
+  --success-border: rgba(18, 183, 106, 0.32);
+
+  --neutral-bg: #1e2a24;
+  --neutral-text: #cbd5d0;
+  --neutral-border: #2c3e35;
+}
+[data-theme="dark"] .btn-google { background: #1c2823; color: #eef5f1; border-color: var(--border-strong); }
+[data-theme="dark"] .btn-google:hover { background: #23332c; }
+[data-theme="dark"] .approval-card.is-overdue { background: rgba(240, 68, 56, 0.08); }
+[data-theme="dark"] .approval-card.is-upcoming { background: rgba(247, 144, 9, 0.08); }
+[data-theme="dark"] .auth-overlay,
+[data-theme="dark"] .lock-overlay { background: linear-gradient(155deg, #0b110f 0%, #12201a 100%); }
+[data-theme="dark"] .preview-label { color: #9de4c8; }
+[data-theme="dark"] .preview-value,
+[data-theme="dark"] .preview-box-compact { color: #d6f5e8; }
+@media print {
+  [data-theme="dark"] {
+    --bg: #ffffff;
+    --surface: #ffffff;
+    --surface-subtle: #f8faf8;
+    --text: #101b16;
+    --text-secondary: #4a5a52;
+    --text-muted: #6c7c74;
+    --border: #e1e6e1;
+  }
+}
+
+.proof-upload-box {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 9px 11px;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
+}
+.proof-preview-img {
+  display: block;
+  max-width: 100%;
+  max-height: 220px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  object-fit: contain;
+  background: var(--surface-subtle);
+}
+.proof-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 0.68rem;
+  font-weight: 700;
+  color: var(--primary);
+  background: var(--primary-soft);
+  padding: 1px 6px;
+  border-radius: var(--radius-full);
+  margin-left: 4px;
+}
